@@ -47,7 +47,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         if (trimmed.isBlank()) return ward
         val existing = wards.firstOrNull { it.id.equals(trimmed, true) || it.name.equals(trimmed, true) }
         if (existing != null) { ward = existing; touch(); return existing }
-        val w = Ward(id = trimmed.uppercase().replace("\s+".toRegex(), "-"), name = trimmed, type = type)
+        val w = Ward(id = trimmed.uppercase().replace("\\s+".toRegex(), "-"), name = trimmed, type = type)
         wards.add(w); ward = w; note("Ward added: ${w.name} (${w.type})"); touch(); return w
     }
 
