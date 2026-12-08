@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 - 2026-12-08 (pre-release)
+
+### Changed
+- Switched CI/distribution to **release APK** (`assembleRelease`, R8 minified/shrunk) instead of debug (smaller install).
+- Added build/release/platform badges to README.
+- Workflow now triggers on any semver tag (`v*.*.*`).
+
 ## 0.1.1 - 2026-12-08 (pre-release)
 
 ### Changed

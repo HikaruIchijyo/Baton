@@ -22,8 +22,8 @@ import java.util.zip.*
 )
 
 class QipVm(app: Application) : AndroidViewModel(app) {
-    val wards = listOf(Ward("ER", "Emergency", "ER"), Ward("4B", "Medicine 4B", "IPD"), Ward("5A", "Surgery 5A", "IPD"), Ward("ICU", "ICU", "ICU"))
-    var ward by mutableStateOf(wards[1])
+    val wards = mutableStateListOf(Ward("ER", "Emergency", "ER"), Ward("4B", "Medicine 4B", "IPD"), Ward("5A", "Surgery 5A", "IPD"), Ward("ICU", "ICU", "ICU"))
+    var ward by mutableStateOf(wards.first())
         private set
     var shift by mutableStateOf(Shift.DAY)
         private set
@@ -42,6 +42,15 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     init { load() }
 
+    fun ensureWard(name: String, type: String = "IPD"): Ward {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return ward
+        val existing = wards.firstOrNull { it.id.equals(trimmed, true) || it.name.equals(trimmed, true) }
+        if (existing != null) { ward = existing; touch(); return existing }
+        val w = Ward(id = trimmed.uppercase().replace("\s+".toRegex(), "-"), name = trimmed, type = type)
+        wards.add(w); ward = w; note("Ward added: ${w.name} (${w.type})"); touch(); return w
+    }
+
     private fun load() {
         try {
             if (file.exists()) {
@@ -49,13 +58,24 @@ class QipVm(app: Application) : AndroidViewModel(app) {
                 items.clear(); items.addAll(st.items)
                 log.clear(); log.addAll(st.log)
                 profile = st.profile
-                ward = wards.firstOrNull { it.id == st.wardId } ?: wards[1]
+                val savedWard = st.wardId
+                val found = wards.firstOrNull { it.id == savedWard }
+                if (found != null) ward = found else if (savedWard.isNotBlank()) {
+                    val w = Ward(savedWard, savedWard, "IPD"); wards.add(w); ward = w
+                }
                 shift = st.shift
-                if (items.isEmpty()) seed() else persist()
-            } else seed()
+                // restore any wards referenced by items that aren't in list
+                items.map { it.ward }.distinct().forEach { wid ->
+                    if (wid.isNotBlank() && wards.none { it.id == wid }) wards.add(Ward(wid, wid, "IPD"))
+                }
+                persist()
+            } else {
+                // fresh install: no mock data
+                persist()
+            }
         } catch (_: Exception) {
-            // keep what we can; seed only if empty
-            if (items.isEmpty()) seed()
+            // keep what we can; no mock data
+            persist()
         }
     }
 
@@ -81,23 +101,38 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(6)
 
-    fun save(h: Handover): Boolean {
-        val err = if (h.bed.isBlank()) "Bed is required" else null
-        if (err != null) return false
-        val i = items.indexOfFirst { it.id == h.id }
-        if (i >= 0) {
-            val nextV = (maxOf(items[i].version, h.version) + 1)
-            items[i] = h.copy(version = nextV)
-            note("Bed ${h.bed} edited v$nextV by $me")
+    fun save(h: Handover, originalId: String = h.id): Boolean {
+        if (h.bed.isBlank()) return false
+        if (h.ward.isBlank()) return false
+        // if bed/ward/shift changed, move the record (new id)
+        if (originalId != h.id) {
+            val oldIdx = items.indexOfFirst { it.id == originalId }
+            val oldVer = if (oldIdx >= 0) items[oldIdx].version else h.version
+            if (oldIdx >= 0) items.removeAt(oldIdx)
+            val fixed = h.copy(version = maxOf(oldVer, h.version))
+            val i = items.indexOfFirst { it.id == fixed.id }
+            if (i >= 0) items[i] = fixed.copy(version = maxOf(items[i].version, fixed.version) + 1) else items.add(fixed)
+            note("Bed ${h.bed} moved/edited by $me")
         } else {
-            val fixed = if (h.version < 1) h.copy(version = 1) else h
-            items.add(fixed); note("Bed ${h.bed} created by $me")
+            val i = items.indexOfFirst { it.id == h.id }
+            if (i >= 0) {
+                val nextV = (maxOf(items[i].version, h.version) + 1)
+                items[i] = h.copy(version = nextV)
+                note("Bed ${h.bed} edited v$nextV by $me")
+            } else {
+                val fixed = if (h.version < 1) h.copy(version = 1) else h
+                items.add(fixed); note("Bed ${h.bed} created by $me")
+            }
         }
         touch(); return true
     }
 
-    fun give(h: Handover): String? {
+    fun give(h: Handover, originalId: String = h.id): String? {
         h.canGive()?.let { return it }
+        if (originalId != h.id) {
+            val oldIdx = items.indexOfFirst { it.id == originalId }
+            if (oldIdx >= 0) items.removeAt(oldIdx)
+        }
         val i = items.indexOfFirst { it.id == h.id }
         val nextV = if (i >= 0) maxOf(items[i].version, h.version) + 1 else maxOf(1, h.version)
         val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = nextV)
@@ -242,11 +277,6 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         log.forEach { e -> val t = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.ts)); appendLine("[$t] ${e.text} #${e.hash}") }
     }
 
-    private fun seed() {
-        items.clear(); items.addAll(sample())
-        log.clear(); note("Sample data loaded")
-        persist()
-    }
 }
 
 /** Feed scanned QR strings; returns the full payload once all frames are in. */
@@ -264,18 +294,4 @@ class QrAssembler {
     }
     fun reset() { parts.clear(); total = 0 }
     fun progress(): Pair<Int, Int> = parts.size to total
-}
-
-fun sample(): List<Handover> {
-    val d = java.time.LocalDate.now().toString()
-    fun h(bed: String, n: String, sev: Sev, s: String, sh: Shift = Shift.DAY, r: String = "Review in 4h. If worse, escalate.", t: List<Task> = emptyList(), w: String = "4B", tri: Int? = null) =
-        Handover(d, sh, w, bed, n, sev, Sbar(s, "Admitted 2 days ago, see notes", "Improving, keep monitoring", r), t, "Dr. Rao", System.currentTimeMillis(), status = Status.GIVEN, triage = tri)
-    return listOf(
-        h("12", "R.K., 67 M", Sev.UNSTABLE, "Sepsis day 2, BP borderline", r = "Repeat lactate 18:00. If MAP < 65 call ICU", t = listOf(Task(text = "Repeat lactate 18:00"), Task(text = "Blood cultures", done = true))),
-        h("07", "S.M., 54 F", Sev.WATCH, "POD1 lap chole, pain 6/10", r = "Pain reassess in 1h. If pain > 7 call doctor"),
-        h("03", "A.D., 72 M", Sev.STABLE, "CHF, plan discharge tomorrow", r = "Confirm meds reconciliation. If SOB worsens call ward doctor"),
-        h("09", "L.P., 31 F", Sev.STABLE, "DKA resolved, on subcut insulin", Shift.NIGHT),
-        h("E3", "M.T., 45 M", Sev.UNSTABLE, "Chest pain, troponin pending, cardiology called", r = "Repeat ECG in 30 min. If ST change call cardiology", w = "ER", tri = 2),
-        h("E7", "K.J., 8 F", Sev.WATCH, "Fall from height, CT head pending", r = "Observe neuro signs hourly. If vomiting or drowsy call doctor", w = "ER", tri = 3)
-    )
 }

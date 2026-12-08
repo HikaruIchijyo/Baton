@@ -46,15 +46,15 @@ import java.util.*
 import java.util.concurrent.Executors
 
 // ---------- small building blocks ----------
-private val R16 = RoundedCornerShape(20.dp)
+private val R16 = RoundedCornerShape(14.dp)
 fun Sev.col() = when (this) { Sev.UNSTABLE -> CS; Sev.WATCH -> CB; Sev.STABLE -> CA }
 fun fmt(ts: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
 
 @Composable fun T(s: String, c: Color = Tx, sz: Int = 14, w: FontWeight = FontWeight.Normal) = Text(s, color = c, fontSize = sz.sp, fontWeight = w)
-@Composable fun Btn(s: String, mod: Modifier = Modifier, enabled: Boolean = true, click: () -> Unit) = Button(click, mod, enabled = enabled, shape = RoundedCornerShape(18.dp)) { Text(s) }
+@Composable fun Btn(s: String, mod: Modifier = Modifier, enabled: Boolean = true, click: () -> Unit) = Button(click, mod, enabled = enabled, shape = RoundedCornerShape(14.dp)) { Text(s) }
 @Composable fun Card2(mod: Modifier = Modifier, click: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) =
     Column(mod.fillMaxWidth().clip(R16).background(S1).let { if (click != null) it.clickable(onClick = click) else it }.padding(14.dp), content = content)
-@Composable fun Chip(s: String, fg: Color) = Box(Modifier.clip(RoundedCornerShape(10.dp)).background(fg.copy(alpha = .18f)).padding(8.dp, 4.dp)) { T(s, fg, 11, FontWeight.Bold) }
+@Composable fun Chip(s: String, fg: Color) = Box(Modifier.clip(RoundedCornerShape(8.dp)).background(fg.copy(alpha = .18f)).padding(8.dp, 4.dp)) { T(s, fg, 11, FontWeight.Bold) }
 @Composable fun Head(small: String, big: String) = Column(Modifier.padding(20.dp, 22.dp, 20.dp, 8.dp)) { T(small.uppercase(), Mu, 12); T(big, Tx, 26, FontWeight.Bold) }
 @Composable fun Seg(opts: List<String>, sel: Int, on: (Int) -> Unit) =
     Row(Modifier.padding(16.dp, 8.dp).fillMaxWidth().clip(R16).background(S1).padding(4.dp), Arrangement.spacedBy(6.dp)) {
@@ -123,9 +123,9 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
                     Dest.INBOX -> InboxScreen(vm)
                     Dest.REPORT -> ReportScreen(vm)
                 }
-                Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp).clip(RoundedCornerShape(26.dp)).background(S2).padding(6.dp)) {
+                Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp).clip(RoundedCornerShape(14.dp)).background(S2).padding(6.dp)) {
                     Dest.values().forEach { t ->
-                        Box(Modifier.clip(RoundedCornerShape(20.dp)).background(if (t == tab) S3 else Color.Transparent).clickable { tab = t }.padding(14.dp, 9.dp)) { T(t.label, if (t == tab) Pr else Mu, 12) }
+                        Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (t == tab) S3 else Color.Transparent).clickable { tab = t }.padding(14.dp, 9.dp)) { T(t.label, if (t == tab) Pr else Mu, 12) }
                     }
                 }
             }
@@ -135,15 +135,33 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 
 @Composable fun ProfileScreen(vm: QipVm, done: () -> Unit) {
     var name by remember { mutableStateOf(vm.profile.name) }
-    var role by remember { mutableStateOf(vm.profile.role) }
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val roles = listOf("Nurse", "Doctor", "Resident", "Intern", "Charge Nurse", "Other")
+    var role by remember { mutableStateOf(vm.profile.role.ifBlank { "Nurse" }) }
+    var roleOpen by remember { mutableStateOf(false) }
+    var customRole by remember { mutableStateOf(if (role in roles) "" else role) }
+    Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Head("Who is using Baton", "Your profile")
         T("Used on handovers, acknowledgements, and the audit log. Stored on this device only.", Mu, 12)
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Your name") }, singleLine = true)
-        OutlinedTextField(role, { role = it }, Modifier.fillMaxWidth(), label = { Text("Role (e.g. Nurse, Doctor)") }, singleLine = true)
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Your name") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+        T("Role", Mu, 12)
+        Box {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(S2).clickable { roleOpen = true }.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    T(if (role == "Other" && customRole.isNotBlank()) customRole else role, Tx, 14)
+                    Spacer(Modifier.weight(1f)); T("▾", Mu, 14)
+                }
+            }
+            DropdownMenu(roleOpen, { roleOpen = false }) {
+                roles.forEach { r -> DropdownMenuItem({ T(r) }, { role = r; roleOpen = false }) }
+            }
+        }
+        if (role == "Other") {
+            OutlinedTextField(customRole, { customRole = it }, Modifier.fillMaxWidth(), label = { Text("Specify role") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+        }
         Spacer(Modifier.height(8.dp))
         Btn("Save profile", enabled = name.trim().isNotBlank()) {
-            vm.updateProfile(Profile(name.trim(), role.trim().ifBlank { "Nurse" })); done()
+            val finalRole = if (role == "Other") customRole.trim().ifBlank { "Other" } else role
+            vm.updateProfile(Profile(name.trim(), finalRole)); done()
         }
         T("Baton is a communication/QIP aid, not a medical record.", Mu, 11)
     }
@@ -152,12 +170,36 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 // ---------- Ward picker ----------
 @Composable fun WardPicker(vm: QipVm, onProfile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var addWard by remember { mutableStateOf(false) }
+    var newWardName by remember { mutableStateOf("") }
+    var newWardType by remember { mutableStateOf("IPD") }
+    var typeOpen by remember { mutableStateOf(false) }
+    if (addWard) {
+        AlertDialog(onDismissRequest = { addWard = false }, title = { Text("Add ward") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(newWardName, { newWardName = it }, label = { Text("Ward name (e.g. 6A, ICU-2)") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                T("Type", Mu, 12)
+                Box {
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(S2).clickable { typeOpen = true }.padding(14.dp)) {
+                        Row { T(newWardType, Tx, 14); Spacer(Modifier.weight(1f)); T("▾", Mu, 14) }
+                    }
+                    DropdownMenu(typeOpen, { typeOpen = false }) {
+                        listOf("ER","IPD","ICU","OR","Other").forEach { t -> DropdownMenuItem({ T(t) }, { newWardType = t; typeOpen = false }) }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ if (newWardName.isNotBlank()) { vm.ensureWard(newWardName, newWardType); newWardName = ""; addWard = false } }) { Text("Add") } },
+        dismissButton = { TextButton({ addWard = false }) { Text("Cancel") } })
+    }
     Row(Modifier.padding(20.dp, 22.dp, 20.dp, 8.dp), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
             T("${vm.ward.type} · ${vm.meLabel}", Mu, 12)
             Box {
                 Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable { open = true }, verticalAlignment = Alignment.CenterVertically) { T(vm.ward.name, Tx, 26, FontWeight.Bold); T("  ▾", Pr, 22) }
-                DropdownMenu(open, { open = false }) { vm.wards.forEach { w -> DropdownMenuItem({ T("${w.name}  ·  ${w.type}") }, { vm.selectWard(w); open = false }) } }
+                DropdownMenu(open, { open = false }) {
+                    vm.wards.forEach { w -> DropdownMenuItem({ T("${w.name}  ·  ${w.type}") }, { vm.selectWard(w); open = false }) }
+                    DropdownMenuItem({ T("+ Add ward", Pr, 14, FontWeight.Bold) }, { open = false; addWard = true })
+                }
             }
         }
         Box(Modifier.clip(RoundedCornerShape(14.dp)).background(S2).clickable { onProfile() }.padding(10.dp, 8.dp)) { T("Profile", Mu, 12) }
@@ -203,6 +245,7 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 @Composable fun EditorScreen(vm: QipVm, start: Handover, back: () -> Unit, share: () -> Unit) {
     val ctx = LocalContext.current
     var h by remember { mutableStateOf(start) }
+    var originalId by remember { mutableStateOf(start.id) }
     var k by remember { mutableStateOf(0) }
     var nt by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
@@ -210,40 +253,68 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
     val isNew = start.bed.isEmpty() && start.status == Status.DRAFT && start.version == 1
     val cols = listOf(CS, CB, CA, CR)
     val names = listOf("Situation", "Background", "Assessment", "Recommendation")
-    val hints = listOf("What is happening right now?", "Context that led here (hx, meds, code status, lines)", "What do I think the problem is?", "What do I want you to do? Add an if-then for watch/unstable")
+    val hints = listOf("What is happening right now?", "Context that led here (hx, meds, code status, lines)", "What do I think the problem is?", "What do you want done? Include an if-then for watch/unstable patients.")
     val txt = listOf(h.sbar.s, h.sbar.b, h.sbar.a, h.sbar.r)[k]
     fun set(v: String) { h = h.copy(sbar = when (k) { 0 -> h.sbar.copy(s = v); 1 -> h.sbar.copy(b = v); 2 -> h.sbar.copy(a = v); else -> h.sbar.copy(r = v) }) }
 
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("Delete handover?") },
             text = { Text("Delete Bed ${h.bed.ifBlank { "?" }} (${h.patient.ifBlank { "unnamed" }}) for ${h.shift.label}. This removes it from this device.") },
-            confirmButton = { TextButton({ vm.delete(h); confirmDelete = false; back() }) { Text("Delete", color = CS) } },
+            confirmButton = { TextButton({ vm.delete(h.copy(bed = h.bed)); vm.delete(start); confirmDelete = false; back() }) { Text("Delete", color = CS) } },
             dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } })
     }
 
+    var wardOpen by remember { mutableStateOf(false) }
+    val templates = listOf(
+        "S: 67M Bed 12, sepsis day 2, BP 95/60, on norad 0.05.",
+        "B: Admitted 2 days ago for pneumonia. PMH: HTN, DM. Allergies: NKDA. Full code.",
+        "A: BP borderline, lactate trending down. I think septic shock improving but still fragile.",
+        "R: Repeat lactate 18:00, monitor MAP q1h. If MAP < 65 or urine < 0.5 mL/kg/hr, call ICU/doctor."
+    )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(back) { Text("←") }
-            T("${vm.ward.name} · ${h.shift.label} shift · ${vm.meLabel}", Mu, 12, FontWeight.Normal)
+            T("${h.shift.label} shift · ${vm.meLabel}", Mu, 12, FontWeight.Normal)
             Spacer(Modifier.weight(1f))
             if (!isNew || vm.items.any { it.id == h.id }) TextButton({ confirmDelete = true }) { Text("Delete", color = CS) }
         }
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(h.bed, { h = h.copy(bed = it.trim()) }, Modifier.weight(1f), label = { Text("Bed") }, singleLine = true, enabled = isNew)
-            OutlinedTextField(h.patient, { h = h.copy(patient = it) }, Modifier.weight(2f), label = { Text("Patient") }, singleLine = true)
+        // Ward selector (dropdown) + shift label
+        T("Ward", Mu, 12)
+        Box(Modifier.padding(bottom = 8.dp)) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(S2).clickable { wardOpen = true }.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val wn = vm.wards.firstOrNull { it.id == h.ward }?.name ?: h.ward.ifBlank { "Select ward" }
+                    T(wn, Tx, 14); Spacer(Modifier.weight(1f)); T("▾", Mu, 14)
+                }
+            }
+            DropdownMenu(wardOpen, { wardOpen = false }) {
+                vm.wards.forEach { w -> DropdownMenuItem({ T("${w.name}  ·  ${w.type}") }, { h = h.copy(ward = w.id); vm.selectWard(w); wardOpen = false }) }
+            }
         }
-        Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) { Sev.values().forEach { s -> FilterChip(selected = h.sev == s, onClick = { h = h.copy(sev = s) }, label = { Text(s.name.lowercase()) }) } }
-        if (vm.ward.type == "ER" || h.ward == "ER") Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) { (1..5).forEach { n -> FilterChip(selected = h.triage == n, onClick = { h = h.copy(triage = n) }, label = { Text("ESI $n") }) } }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(h.bed, { h = h.copy(bed = it.trim()) }, Modifier.weight(1f), label = { Text("Bed") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+            OutlinedTextField(h.patient, { h = h.copy(patient = it) }, Modifier.weight(2f), label = { Text("Patient") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+        }
+        Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) { Sev.values().forEach { s -> FilterChip(selected = h.sev == s, onClick = { h = h.copy(sev = s) }, label = { Text(s.name.lowercase()) }, shape = RoundedCornerShape(12.dp)) } }
+        if ((vm.wards.firstOrNull { it.id == h.ward }?.type ?: "") == "ER" || h.ward == "ER") Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) { (1..5).forEach { n -> FilterChip(selected = h.triage == n, onClick = { h = h.copy(triage = n) }, label = { Text("ESI $n") }, shape = RoundedCornerShape(12.dp)) } }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
             "SBAR".forEachIndexed { i, c ->
                 val missing = when (i) { 0 -> h.sbar.s.isBlank(); 3 -> h.rNeedsIf() && !h.sbar.r.contains("if", true); else -> false }
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(if (i == k) cols[i] else S1).clickable { k = i }.padding(10.dp), Alignment.Center) {
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (i == k) cols[i] else S1).clickable { k = i }.padding(10.dp), Alignment.Center) {
                     T("$c${if (missing) " ·" else ""}", if (i == k) On else Mu, 18, FontWeight.Bold)
                 }
             }
         }
         Spacer(Modifier.height(12.dp)); T(names[k], cols[k], 18, FontWeight.Bold); T(hints[k], Mu, 12)
-        OutlinedTextField(txt, { set(it) }, Modifier.fillMaxWidth().heightIn(min = 130.dp).padding(top = 8.dp))
+        OutlinedTextField(txt, { set(it) }, Modifier.fillMaxWidth().heightIn(min = 130.dp).padding(top = 8.dp), shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("Type ${names[k].lowercase()} here…", color = Mu) })
+        Spacer(Modifier.height(8.dp))
+        Card2 {
+            T("Example (tap to use)", Mu, 11, FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            T(templates[k], Mu, 12)
+            TextButton({ if (txt.isBlank()) set(templates[k].substringAfter(": ").trim()) }) { Text("Use example") }
+        }
         if (k == 3) {
             Spacer(Modifier.height(8.dp))
             T("Tasks / if-then actions", Mu, 12)
@@ -269,13 +340,13 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton({
-                val ok = vm.save(h)
-                msg = if (ok) { Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show(); ""; back(); "" } else "Bed is required"
+                val ok = vm.save(h, originalId)
+                if (ok) { originalId = h.id; Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show(); back() } else msg = "Bed and a valid ward are required"
             }, Modifier.weight(1f), enabled = h.bed.isNotBlank()) { Text("Save draft") }
             Button({
-                val err = vm.give(h)
+                val err = vm.give(h, originalId)
                 if (err != null) { msg = err; if (err.contains("Situation")) k = 0; if (err.contains("Recommendation") || err.contains("if-then")) k = 3 }
-                else { msg = ""; share() }
+                else { originalId = h.id; msg = ""; share() }
             }, Modifier.weight(1f), enabled = h.bed.isNotBlank() && h.patient.isNotBlank()) { Text("Give & share") }
         }
         Spacer(Modifier.height(6.dp))
@@ -322,7 +393,7 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 
     LazyColumn(contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Head("Received offline", "Inbox") }
-        item { T("Scan a sender's QR frames, or paste a payload. Read-back is recorded on acknowledge.", Mu, 12, FontWeight.Normal) }
+        item { T("Scan the sender's QR code, or paste a payload. Read-back is recorded on acknowledge.", Mu, 12, FontWeight.Normal) }
         if (vm.inbox.isEmpty() && vm.conflicts.isEmpty()) {
             item { Card2 { T("No incoming handovers.", Mu, 13); T("Use Scan QR or paste a payload below.", Mu, 12) } }
         }
@@ -368,6 +439,12 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
                     if (full != null) {
                         msg = vm.import(full)
                         asm.reset(); scanProg = 0 to 0; scan = false
+                    } else if (!value.startsWith("QIP1:")) {
+                        // single QR containing raw payload
+                        val res = vm.import(value)
+                        if (!res.contains("Invalid")) {
+                            msg = res; asm.reset(); scanProg = 0 to 0; scan = false
+                        }
                     }
                 }
             }
@@ -493,21 +570,28 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 // ---------- Share (QR + Nearby) ----------
 @Composable fun ShareScreen(vm: QipVm, back: () -> Unit) {
     val ctx = LocalContext.current
-    var m by remember { mutableStateOf(0) }; var i by remember { mutableStateOf(0) }
+    var m by remember { mutableStateOf(0) }
     val payload = remember(vm.shift, vm.ward.id, vm.items.size, vm.items.sumOf { it.version }) { vm.payload(vm.shift) }
     val frames = remember(payload) { vm.frames(payload) }
-    LaunchedEffect(frames) { i = 0; while (frames.size > 1) { delay(900); i = (i + 1) % frames.size } }
+    var showMulti by remember { mutableStateOf(false) }
+    var i by remember { mutableStateOf(0) }
+    LaunchedEffect(frames, showMulti) { i = 0; while (showMulti && frames.size > 1) { delay(900); i = (i + 1) % frames.size } }
     val nearby = rememberNearby(vm)
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) { TextButton(back) { Text("←") }; T("Share ${vm.ward.name} · ${vm.shift.label}", Tx, 18, FontWeight.Bold) }
         Seg(listOf("QR code", "Nearby (offline)"), m) { m = it }
         if (m == 0) Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            Qr(frames[i % frames.size], Modifier.padding(16.dp).size(280.dp))
-            T("Frame ${i % frames.size + 1} of ${frames.size}", Mu, 12)
-            T("Receiver scans every frame (Inbox → Scan QR), then reviews.", Mu, 12)
+            Qr(if (showMulti) frames[i % frames.size] else payload, Modifier.padding(16.dp).size(280.dp))
+            if (showMulti && frames.size > 1) {
+                T("Frame ${i % frames.size + 1} of ${frames.size} (for older receivers)", Mu, 12)
+                TextButton({ showMulti = false; i = 0 }) { Text("Show single QR") }
+            } else {
+                T("Scan this QR to receive the handover.", Mu, 12)
+                if (frames.size > 1) TextButton({ showMulti = true }) { Text("Large payload: use multi-frame mode") }
+            }
             Spacer(Modifier.height(10.dp))
-            T("Payload ${payload.length} chars · ${frames.size} frame(s)", Mu, 11)
+            T("Payload ${payload.length} chars${if (frames.size > 1) " · ${frames.size} frames available" else ""}", Mu, 11)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton({ copyText(ctx, "payload", payload) }) { Text("Copy payload") }
