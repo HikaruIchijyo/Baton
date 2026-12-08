@@ -24,7 +24,9 @@ import java.util.zip.*
 class QipVm(app: Application) : AndroidViewModel(app) {
     val wards = listOf(Ward("ER", "Emergency", "ER"), Ward("4B", "Medicine 4B", "IPD"), Ward("5A", "Surgery 5A", "IPD"), Ward("ICU", "ICU", "ICU"))
     var ward by mutableStateOf(wards[1])
+        private set
     var shift by mutableStateOf(Shift.DAY)
+        private set
     var profile by mutableStateOf(Profile())
     val items = mutableStateListOf<Handover>()
     val inbox = mutableStateListOf<Handover>()
@@ -68,8 +70,8 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     private fun touch() { persist() }
 
-    fun setWard(w: Ward) { ward = w; touch() }
-    fun setShift(s: Shift) { shift = s; touch() }
+    fun selectWard(w: Ward) { ward = w; touch() }
+    fun selectShift(s: Shift) { shift = s; touch() }
     fun updateProfile(p: Profile) { profile = p; note("Profile set to ${meLabel}"); touch() }
 
     // Append-only, hash-chained audit log

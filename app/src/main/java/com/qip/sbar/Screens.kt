@@ -157,7 +157,7 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
             T("${vm.ward.type} · ${vm.meLabel}", Mu, 12)
             Box {
                 Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable { open = true }, verticalAlignment = Alignment.CenterVertically) { T(vm.ward.name, Tx, 26, FontWeight.Bold); T("  ▾", Pr, 22) }
-                DropdownMenu(open, { open = false }) { vm.wards.forEach { w -> DropdownMenuItem({ T("${w.name}  ·  ${w.type}") }, { vm.setWard(w); open = false }) } }
+                DropdownMenu(open, { open = false }) { vm.wards.forEach { w -> DropdownMenuItem({ T("${w.name}  ·  ${w.type}") }, { vm.selectWard(w); open = false }) } }
             }
         }
         Box(Modifier.clip(RoundedCornerShape(14.dp)).background(S2).clickable { onProfile() }.padding(10.dp, 8.dp)) { T("Profile", Mu, 12) }
@@ -168,7 +168,7 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
 @Composable fun HomeScreen(vm: QipVm, open: (Handover) -> Unit, share: () -> Unit, onProfile: () -> Unit) = Box(Modifier.fillMaxSize()) {
     Column {
         WardPicker(vm, onProfile)
-        Seg(Shift.values().map { "${it.label} · ${it.range}" }, vm.shift.ordinal) { vm.setShift(Shift.values()[it]) }
+        Seg(Shift.values().map { "${it.label} · ${it.range}" }, vm.shift.ordinal) { vm.selectShift(Shift.values()[it]) }
         val list = vm.items.filter { it.shift == vm.shift && it.ward == vm.ward.id }.sortedBy { it.bed }
         if (list.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {

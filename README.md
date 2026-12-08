@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="Baton logo" width="128" /></p>
+
 # Baton (QIP / SBAR)
 
 Baton is an offline Android app for clinical shift handovers using the **SBAR** framework, with a built-in **QIP (Quality Improvement)** audit view.
