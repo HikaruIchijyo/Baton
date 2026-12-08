@@ -6,6 +6,8 @@ on:
     tags:
       - "0.1.0"
       - "v0.1.0"
+      - "0.1.1"
+      - "v0.1.1"
   pull_request:
   workflow_dispatch:
 
@@ -42,27 +44,33 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Resolve version
+        id: ver
+        run: |
+          VERSION=$(grep 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/baton-0.1.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/baton-${{ steps.ver.outputs.version }}-debug.apk
           ls -lh dist
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: baton-0.1.0-debug
-          path: dist/baton-0.1.0-debug.apk
+          name: baton-${{ steps.ver.outputs.version }}-debug
+          path: dist/baton-${{ steps.ver.outputs.version }}-debug.apk
 
       - name: Publish pre-release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Baton 0.1.0 (pre-release)"
+          name: "Baton ${{ github.ref_name }} (pre-release)"
           tag_name: ${{ github.ref_name }}
           prerelease: true
           body_path: CHANGELOG.md
-          files: dist/baton-0.1.0-debug.apk
+          files: dist/baton-${{ steps.ver.outputs.version }}-debug.apk
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

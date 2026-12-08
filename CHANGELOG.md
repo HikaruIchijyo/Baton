@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 - 2026-12-08 (pre-release)
+
+### Changed
+- Bumped app version to `0.1.1` (versionCode 2).
+- Enabled R8 minify/shrink for smaller, optimized builds.
+- CI release workflow now versions APK/release artifacts from the tag.
+
 ## 0.1.0 - 2026-12-08 (pre-release)
 
 Initial pre-release of **Baton** (QIP / SBAR).
