@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 
 // ---------- Tasks ----------
@@ -22,19 +23,20 @@ import androidx.compose.ui.unit.dp
         .flatMap { h -> h.tasks.map { h to it } }
         .sortedWith(compareBy<Pair<Handover, Task>>({ it.second.done }, { it.first.shift.ordinal }, { it.first.bed }))
     Column(Modifier.fillMaxSize()) {
-        Head("From the R in SBAR", "Tasks") { Chip("${rows.count { !it.second.done }} open", CA) }
+        Head("Handoff tasks for next shift", "Tasks") { Chip("${rows.count { !it.second.done }} open", CA) }
         Seg(listOf("This shift", "Whole day"), scope) { scope = it }
-        if (rows.isEmpty()) Empty("No tasks", "Add tasks or if-then actions in the Recommendation step of a handover.")
+        T("Mark done when completed by the receiving shift. Tap again to undo.", Mu, 12, mod = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+        if (rows.isEmpty()) Empty("No tasks", "Add handoff tasks in the Recommendation step of a handover.")
         else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rows, key = { it.second.id }) { (h, t) ->
                 Panel(click = { vm.toggle(h, t) }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(t.done, { vm.toggle(h, t) }, colors = CheckboxDefaults.colors(checkedColor = CA, uncheckedColor = Mu, checkmarkColor = On))
                         Column(Modifier.weight(1f)) {
-                            T(t.text, if (t.done) Mu else Tx, 14)
-                            T("Bed ${h.bed} · ${h.shift.label}${t.from?.let { " · carried from ${it.label}" } ?: ""}", Mu, 11)
+                            T(t.text, if (t.done) Mu else Tx, 14, deco = if (t.done) TextDecoration.LineThrough else TextDecoration.None)
+                            T("Bed ${h.bed} · ${h.shift.label}${t.from?.let { " · carried from ${it.label}" } ?: " · for receiving shift"}${if (t.done) " · completed" else ""}", Mu, 11)
                         }
-                        Chip(h.sev.title(), h.sev.col())
+                        Chip(if (t.done) "Done" else h.sev.title(), if (t.done) CA else h.sev.col())
                     }
                 }
             }

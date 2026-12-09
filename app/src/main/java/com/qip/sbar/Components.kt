@@ -65,8 +65,8 @@ fun copyText(ctx: Context, label: String, text: String) {
 }
 
 // ---------- text + buttons ----------
-@Composable fun T(s: String, c: Color = Tx, sz: Int = 14, w: FontWeight = FontWeight.Normal, mod: Modifier = Modifier, max: Int = Int.MAX_VALUE, align: TextAlign? = null) =
-    Text(s, mod, color = c, fontSize = sz.sp, fontWeight = w, lineHeight = (sz * 1.38).sp, maxLines = max, overflow = TextOverflow.Ellipsis, textAlign = align)
+@Composable fun T(s: String, c: Color = Tx, sz: Int = 14, w: FontWeight = FontWeight.Normal, mod: Modifier = Modifier, max: Int = Int.MAX_VALUE, align: TextAlign? = null, deco: androidx.compose.ui.text.style.TextDecoration = androidx.compose.ui.text.style.TextDecoration.None) =
+    Text(s, mod, color = c, fontSize = sz.sp, fontWeight = w, lineHeight = (sz * 1.38).sp, maxLines = max, overflow = TextOverflow.Ellipsis, textAlign = align, textDecoration = deco)
 
 @Composable fun Cap(s: String, mod: Modifier = Modifier) = Text(s.uppercase(), mod, color = Mu, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 - 2026-12-09 (pre-release)
+
+### Changed
+- SBAR editor: boxed/pill-style guided inputs per section (Reason, Vitals, Pain, Event/concern, PMH, Allergies, Code status, Lines/tubes, Key meds, Impression, Trend, Concern, If/Then call/Review/Monitor, etc.) so users don't have to remember what to type; "Edit full text" fallback preserved.
+- Any SBAR box left empty is filled with a normal default value in the saved/given handover (no fake patient-specific data).
+- Tasks clarified as handoff tasks for the next/receiving shift: completion is done from the Tasks tab (strikethrough + completed state), editor keeps add/remove/edit but shows completion read-only to avoid accidental clearing.
+
 ## 0.2.1 - 2026-12-09 (pre-release)
 
 ### Changed
