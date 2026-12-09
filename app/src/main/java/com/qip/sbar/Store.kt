@@ -102,7 +102,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     // ---- selection ----
     fun selectWard(w: Ward) { ward = w; prefs.edit().putString("ward", w.id).apply() }
     fun selectShift(s: Shift) { shift = s }
-    fun setDate(d: LocalDate) { date = d; dateKey.value = d.toString() }
+    fun selectDate(d: LocalDate) { date = d; dateKey.value = d.toString() }
     fun addWard(name: String, type: String): Ward? {
         val n = name.trim(); if (n.isBlank()) return null
         wards.firstOrNull { it.name.equals(n, true) || it.id.equals(n, true) }?.let { selectWard(it); return it }
@@ -142,7 +142,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = base + 1)
         bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(given.toRow()) }
         shift = h.shift; ward = wards.firstOrNull { it.id == h.ward } ?: ward
-        runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { setDate(it) }
+        runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { selectDate(it) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v${given.version}")
         return null
     }

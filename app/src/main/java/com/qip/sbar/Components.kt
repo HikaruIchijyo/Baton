@@ -192,12 +192,12 @@ fun copyText(ctx: Context, label: String, text: String) {
     val today = Shifts.date(); val isToday = vm.date == today
     val label = vm.date.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Glyph("‹") { vm.setDate(vm.date.minusDays(1)) }
-        Column(Modifier.weight(1f).clickable(enabled = !isToday) { vm.setDate(today) }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Glyph("‹") { vm.selectDate(vm.date.minusDays(1)) }
+        Column(Modifier.weight(1f).clickable(enabled = !isToday) { vm.selectDate(today) }, horizontalAlignment = Alignment.CenterHorizontally) {
             T(label, Tx, 16, FontWeight.Bold)
             T(if (isToday) "Today" else "History · tap to go to today", if (isToday) CA else CB, 11)
         }
-        Glyph("›", enabled = !isToday) { vm.setDate(vm.date.plusDays(1)) }
+        Glyph("›", enabled = !isToday) { vm.selectDate(vm.date.plusDays(1)) }
     }
 }
 
