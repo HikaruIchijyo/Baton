@@ -114,6 +114,11 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
     var confirmDelete by remember { mutableStateOf(false) }
     var fullText by remember { mutableStateOf(false) }
     var lastK by remember { mutableStateOf(k) }
+    val fieldState = remember(start.id) {
+        mutableStateMapOf<String, String>().apply {
+            for (i in 0..3) parseSection(i, when (i) { 0 -> start.sbar.s; 1 -> start.sbar.b; 2 -> start.sbar.a; else -> start.sbar.r }).forEach { (kk, vv) -> put("$i|$kk", vv) }
+        }
+    }
     if (lastK != k) {
         // leaving a section: if full-text was used, parse it into boxes so state stays in sync
         if (fullText) {
@@ -122,11 +127,6 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
         }
         fullText = false
         lastK = k
-    }
-    val fieldState = remember(start.id) {
-        mutableStateMapOf<String, String>().apply {
-            for (i in 0..3) parseSection(i, when (i) { 0 -> start.sbar.s; 1 -> start.sbar.b; 2 -> start.sbar.a; else -> start.sbar.r }).forEach { (kk, vv) -> put("$i|$kk", vv) }
-        }
     }
     val exists = saved.any { it.id == originalId }
     val clash = saved.any { it.id == h.id && h.id != originalId }
