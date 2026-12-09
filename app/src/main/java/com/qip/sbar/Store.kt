@@ -1,282 +1,277 @@
 package com.qip.sbar
 
 import android.app.Application
+import android.content.Context
 import android.util.Base64
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.*
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.zip.*
 
-@Serializable data class LogEntry(val ts: Long, val text: String, val hash: String)
-
-@Serializable data class AppState(
-    val items: List<Handover> = emptyList(),
-    val log: List<LogEntry> = emptyList(),
-    val profile: Profile = Profile(),
-    val wardId: String = "4B",
-    val shift: Shift = Shift.DAY
+/** v0.1.x kept everything in baton-state.json. It is imported into Room once, then renamed. */
+@Serializable private data class LegacyState(
+    val items: List<Handover> = emptyList(), val log: List<LogEntry> = emptyList(),
+    val profile: Profile = Profile(), val wardId: String = ""
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class QipVm(app: Application) : AndroidViewModel(app) {
-    val wards = mutableStateListOf(Ward("ER", "Emergency", "ER"), Ward("4B", "Medicine 4B", "IPD"), Ward("5A", "Surgery 5A", "IPD"), Ward("ICU", "ICU", "ICU"))
-    var ward by mutableStateOf(wards.first())
-        private set
-    var shift by mutableStateOf(Shift.DAY)
-        private set
-    var profile by mutableStateOf(Profile())
-    val items = mutableStateListOf<Handover>()
-    val inbox = mutableStateListOf<Handover>()
-    val conflicts = mutableStateListOf<Pair<Handover, Handover>>()
-    val log = mutableStateListOf<LogEntry>()
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = false; encodeDefaults = true }
+    private val dao = BatonDb.get(app).dao()
+    private val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher() // one writer = ordered writes
+    private val prefs = app.getSharedPreferences("baton", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val ser = ListSerializer(Handover.serializer())
     private val flags = Base64.NO_WRAP or Base64.URL_SAFE
-    private val file = File(app.filesDir, "baton-state.json")
+    private fun bg(block: suspend () -> Unit) { viewModelScope.launch(io) { try { block() } catch (_: Exception) { } } }
+
+    var ready by mutableStateOf(false)
+        private set
+    var profile by mutableStateOf(Profile())
+        private set
+    var date by mutableStateOf(Shifts.date())
+        private set
+    var shift by mutableStateOf(Shifts.current())
+        private set
+    var ward by mutableStateOf<Ward?>(null)
+        private set
+    val wards = mutableStateListOf<Ward>()
+    val inbox = mutableStateListOf<Handover>()
+    val conflicts = mutableStateListOf<Pair<Handover, Handover>>()
+
+    private val dateKey = MutableStateFlow(date.toString())
+    /** Only the selected day is observed by the UI. */
+    val day: StateFlow<List<Handover>> = dateKey.flatMapLatest { dao.observeDay(it) }
+        .map { l -> l.map { it.toModel() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** Full history (reports, sharing, conflict checks). */
+    val all: StateFlow<List<Handover>> = dao.observeAll()
+        .map { l -> l.map { it.toModel() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val log: StateFlow<List<LogEntry>> = dao.observeLog()
+        .map { l -> l.map { LogEntry(it.ts, it.text, it.hash) } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val me: String get() = profile.name.trim().ifBlank { "Unnamed" }
-    val meLabel: String get() = profile.name.trim().ifBlank { "Unnamed" }.let { n -> val r = profile.role.trim(); if (r.isBlank()) n else "$r $n" }
+    val meLabel: String get() = profile.role.trim().let { r -> if (r.isBlank()) me else "$r $me" }
 
-    init { load() }
+    init { viewModelScope.launch { load(); ready = true } }
 
-    fun ensureWard(name: String, type: String = "IPD"): Ward {
-        val trimmed = name.trim()
-        if (trimmed.isBlank()) return ward
-        val existing = wards.firstOrNull { it.id.equals(trimmed, true) || it.name.equals(trimmed, true) }
-        if (existing != null) { ward = existing; touch(); return existing }
-        val w = Ward(id = trimmed.uppercase().replace("\\s+".toRegex(), "-"), name = trimmed, type = type)
-        wards.add(w); ward = w; note("Ward added: ${w.name} (${w.type})"); touch(); return w
-    }
-
-    private fun load() {
-        try {
-            if (file.exists()) {
-                val st = json.decodeFromString(AppState.serializer(), file.readText())
-                items.clear(); items.addAll(st.items)
-                log.clear(); log.addAll(st.log)
-                profile = st.profile
-                val savedWard = st.wardId
-                val found = wards.firstOrNull { it.id == savedWard }
-                if (found != null) ward = found else if (savedWard.isNotBlank()) {
-                    val w = Ward(savedWard, savedWard, "IPD"); wards.add(w); ward = w
-                }
-                shift = st.shift
-                // restore any wards referenced by items that aren't in list
-                items.map { it.ward }.distinct().forEach { wid ->
-                    if (wid.isNotBlank() && wards.none { it.id == wid }) wards.add(Ward(wid, wid, "IPD"))
-                }
-                persist()
-            } else {
-                // fresh install: no mock data
-                persist()
-            }
-        } catch (_: Exception) {
-            // keep what we can; no mock data
-            persist()
+    private suspend fun load() {
+        withContext(io) { migrateLegacy() }
+        val p = withContext(io) { dao.profile() }
+        val w = withContext(io) { dao.wards() }
+        val pend = withContext(io) { dao.pending() }
+        if (p != null) {
+            profile = Profile(p.name, p.role, runCatching { Shift.valueOf(p.shift) }.getOrDefault(Shift.DAY)); shift = profile.shift
+        }
+        wards.addAll(w.map { Ward(it.id, it.name, it.type) })
+        ward = wards.firstOrNull { it.id == prefs.getString("ward", null) } ?: wards.firstOrNull()
+        pend.forEach { r ->
+            try {
+                if (r.kind == "inbox") inbox.add(json.decodeFromString(Handover.serializer(), r.json))
+                else json.decodeFromString(ser, r.json).let { if (it.size == 2) conflicts.add(it[0] to it[1]) }
+            } catch (_: Exception) { }
         }
     }
 
-    private fun persist() {
+    private suspend fun migrateLegacy() {
+        val f = File(getApplication<Application>().filesDir, "baton-state.json")
+        if (!f.exists()) return
         try {
-            val st = AppState(items.toList(), log.toList(), profile, ward.id, shift)
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.encodeToString(AppState.serializer(), st))
-            if (!tmp.renameTo(file)) { file.writeText(tmp.readText()); tmp.delete() }
-        } catch (_: Exception) { /* best-effort local persistence */ }
+            val st = json.decodeFromString(LegacyState.serializer(), f.readText())
+            dao.putAll(st.items.map { it.toRow() })
+            st.log.forEach { dao.addLog(LogRow(ts = it.ts, text = it.text, hash = it.hash)) }
+            (st.items.map { it.ward } + st.wardId).filter { it.isNotBlank() }.distinct().forEach { id ->
+                val known = mapOf("ER" to "Emergency", "4B" to "Medicine 4B", "5A" to "Surgery 5A")
+                dao.putWard(WardRow(id, known[id] ?: id, if (id == "ER") "ER" else if (id == "ICU") "ICU" else "IPD"))
+            }
+            if (st.profile.name.isNotBlank()) dao.putProfile(ProfileRow(1, st.profile.name, st.profile.role, st.profile.shift.name))
+            f.renameTo(File(f.parentFile, "baton-state.json.migrated"))
+        } catch (_: Exception) { }
     }
 
-    private fun touch() { persist() }
+    // ---- selection ----
+    fun selectWard(w: Ward) { ward = w; prefs.edit().putString("ward", w.id).apply() }
+    fun selectShift(s: Shift) { shift = s }
+    fun setDate(d: LocalDate) { date = d; dateKey.value = d.toString() }
+    fun addWard(name: String, type: String): Ward? {
+        val n = name.trim(); if (n.isBlank()) return null
+        wards.firstOrNull { it.name.equals(n, true) || it.id.equals(n, true) }?.let { selectWard(it); return it }
+        val w = Ward(n.uppercase().replace(Regex("\\s+"), "-"), n, type)
+        wards.add(w); bg { dao.putWard(WardRow(w.id, w.name, w.type)) }
+        note("Ward added: ${w.name} (${w.type})"); selectWard(w); return w
+    }
+    fun updateProfile(p: Profile) {
+        profile = p; shift = p.shift
+        bg { dao.putProfile(ProfileRow(1, p.name, p.role, p.shift.name)) }
+        note("Profile set to $meLabel on ${p.shift.label} shift")
+    }
 
-    fun selectWard(w: Ward) { ward = w; touch() }
-    fun selectShift(s: Shift) { shift = s; touch() }
-    fun updateProfile(p: Profile) { profile = p; note("Profile set to ${meLabel}"); touch() }
-
-    // Append-only, hash-chained audit log
+    // ---- append-only, hash-chained audit log ----
     fun note(t: String) {
-        val prev = log.lastOrNull()?.hash ?: ""; val ts = System.currentTimeMillis()
-        log.add(LogEntry(ts, t, sha(prev + t + ts)))
+        val ts = System.currentTimeMillis()
+        bg { val prev = dao.lastHash() ?: ""; dao.addLog(LogRow(ts = ts, text = t, hash = sha(prev + t + ts))) }
     }
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(6)
 
+    // ---- handover lifecycle ----
     fun save(h: Handover, originalId: String = h.id): Boolean {
-        if (h.bed.isBlank()) return false
-        if (h.ward.isBlank()) return false
-        // if bed/ward/shift changed, move the record (new id)
-        if (originalId != h.id) {
-            val oldIdx = items.indexOfFirst { it.id == originalId }
-            val oldVer = if (oldIdx >= 0) items[oldIdx].version else h.version
-            if (oldIdx >= 0) items.removeAt(oldIdx)
-            val fixed = h.copy(version = maxOf(oldVer, h.version))
-            val i = items.indexOfFirst { it.id == fixed.id }
-            if (i >= 0) items[i] = fixed.copy(version = maxOf(items[i].version, fixed.version) + 1) else items.add(fixed)
-            note("Bed ${h.bed} moved/edited by $me")
-        } else {
-            val i = items.indexOfFirst { it.id == h.id }
-            if (i >= 0) {
-                val nextV = (maxOf(items[i].version, h.version) + 1)
-                items[i] = h.copy(version = nextV)
-                note("Bed ${h.bed} edited v$nextV by $me")
-            } else {
-                val fixed = if (h.version < 1) h.copy(version = 1) else h
-                items.add(fixed); note("Bed ${h.bed} created by $me")
-            }
-        }
-        touch(); return true
+        if (h.bed.isBlank() || h.ward.isBlank()) return false
+        val cur = all.value
+        val old = cur.firstOrNull { it.id == originalId }; val ex = cur.firstOrNull { it.id == h.id }
+        val isNew = old == null && ex == null
+        val out = h.copy(version = maxOf(old?.version ?: 0, ex?.version ?: 0, h.version) + (if (isNew) 0 else 1))
+        bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(out.toRow()) }
+        note(if (isNew) "Bed ${h.bed} created by $me" else "Bed ${h.bed} edited v${out.version} by $me")
+        return true
     }
 
     fun give(h: Handover, originalId: String = h.id): String? {
         h.canGive()?.let { return it }
-        if (originalId != h.id) {
-            val oldIdx = items.indexOfFirst { it.id == originalId }
-            if (oldIdx >= 0) items.removeAt(oldIdx)
-        }
-        val i = items.indexOfFirst { it.id == h.id }
-        val nextV = if (i >= 0) maxOf(items[i].version, h.version) + 1 else maxOf(1, h.version)
-        val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = nextV)
-        if (i >= 0) items[i] = given else items.add(given)
+        val cur = all.value
+        val base = maxOf(cur.firstOrNull { it.id == originalId }?.version ?: 0, cur.firstOrNull { it.id == h.id }?.version ?: 0, h.version)
+        val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = base + 1)
+        bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(given.toRow()) }
         shift = h.shift; ward = wards.firstOrNull { it.id == h.ward } ?: ward
-        note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v$nextV")
-        touch(); return null
+        runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { setDate(it) }
+        note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v${given.version}")
+        return null
     }
 
     fun acknowledge(h: Handover, readBack: Boolean) {
-        inbox.removeAll { it.id == h.id }
-        val i = items.indexOfFirst { it.id == h.id }
-        val base = if (i >= 0) items[i] else h
-        val rcv = base.copy(status = Status.RECEIVED, receivedBy = meLabel, readBack = readBack,
+        inbox.removeAll { it.id == h.id }; savePending()
+        val base = all.value.firstOrNull { it.id == h.id } ?: h
+        val rcv = base.copy(
+            status = Status.RECEIVED, receivedBy = meLabel, readBack = readBack,
             givenBy = base.givenBy ?: h.givenBy, givenAt = base.givenAt ?: h.givenAt,
-            version = maxOf(base.version, h.version))
-        if (i >= 0) items[i] = rcv else items.add(rcv)
+            version = maxOf(base.version, h.version) + 1 // bump so the giver accepts the receipt instead of flagging a conflict
+        )
+        bg { dao.put(rcv.toRow()) }
         note("Bed ${h.bed} received by $meLabel, read-back=$readBack")
-        touch()
     }
+    fun acknowledgeAll(readBack: Boolean) { inbox.toList().forEach { acknowledge(it, readBack) } }
 
     fun toggle(h: Handover, t: Task) {
-        val i = items.indexOfFirst { it.id == h.id }; if (i < 0) return
-        val cur = items[i]
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
         val done = !t.done
-        items[i] = cur.copy(tasks = cur.tasks.map { if (it.id == t.id) it.copy(done = done) else it }, version = cur.version + 1)
+        val out = cur.copy(tasks = cur.tasks.map { if (it.id == t.id) it.copy(done = done) else it }, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} task '${t.text.take(28)}' ${if (done) "done" else "reopened"} by $me")
-        touch()
     }
 
     fun delete(h: Handover) {
-        items.removeAll { it.id == h.id }
-        inbox.removeAll { it.id == h.id }
-        conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }
+        inbox.removeAll { it.id == h.id }; conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }; savePending()
+        bg { dao.deleteHandover(h.id) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) deleted by $me")
-        touch()
     }
 
     fun resolve(pair: Pair<Handover, Handover>, keep: Handover) {
-        conflicts.removeAll { it.first.id == pair.first.id && it.second.id == pair.second.id }
-        val i = items.indexOfFirst { it.id == keep.id }
+        conflicts.removeAll { it.first.id == pair.first.id && it.second.id == pair.second.id }; savePending()
         val merged = keep.copy(version = maxOf(pair.first.version, pair.second.version) + 1)
-        if (i >= 0) items[i] = merged else items.add(merged)
+        bg { dao.put(merged.toRow()) }
         note("Conflict Bed ${keep.bed} resolved by $me (kept v${keep.version})")
-        touch()
     }
 
-    /** Carry unfinished tasks from previous same-ward/bed handover into this draft (no duplicates). */
+    /** Copy unfinished tasks from the latest EARLIER handover of the same ward+bed into this draft. */
     fun carryForward(draft: Handover): Handover {
         if (draft.bed.isBlank()) return draft
-        val prev = items.filter { it.ward == draft.ward && it.bed == draft.bed && it.id != draft.id }
-            .sortedWith(compareByDescending<Handover> { it.date }.thenByDescending { it.shift.ordinal })
-            .firstOrNull() ?: return draft
-        val open = prev.tasks.filter { !it.done }
-        val existing = draft.tasks.map { it.text.trim().lowercase() }.toSet()
-        val add = open.filter { it.text.trim().lowercase() !in existing }.map { it.copy(id = java.util.UUID.randomUUID().toString(), done = false, from = prev.shift) }
+        val prev = all.value.filter { it.ward == draft.ward && it.bed == draft.bed && (it.date < draft.date || (it.date == draft.date && it.shift.ordinal < draft.shift.ordinal)) }
+            .maxWithOrNull(compareBy<Handover>({ it.date }, { it.shift.ordinal })) ?: return draft
+        val have = draft.tasks.map { it.text.trim().lowercase() }.toSet()
+        val add = prev.tasks.filter { !it.done && it.text.trim().lowercase() !in have }
+            .map { it.copy(id = java.util.UUID.randomUUID().toString(), done = false, from = prev.shift) }
         if (add.isEmpty()) return draft
         note("Bed ${draft.bed} carried ${add.size} open task(s) from ${prev.shift.label}")
-        val out = draft.copy(tasks = draft.tasks + add)
-        // don't persist draft change here except audit; editor will save
-        touch(); return out
+        return draft.copy(tasks = draft.tasks + add)
     }
 
-    fun pendingCount(h: Handover): Int = h.tasks.count { !it.done }
+    private fun savePending() {
+        val inb = inbox.toList(); val cf = conflicts.toList()
+        bg {
+            dao.clearPending()
+            inb.forEach { dao.putPending(PendingRow("in|${it.id}", "inbox", json.encodeToString(Handover.serializer(), it))) }
+            cf.forEach { dao.putPending(PendingRow("cf|${it.first.id}", "conflict", json.encodeToString(ser, listOf(it.first, it.second)))) }
+        }
+    }
 
-    // ---- Serverless sharing: JSON -> gzip -> base64 -> QR frames ----
-    fun payload(s: Shift): String {
+    // ---- Serverless sharing: JSON -> gzip -> base64 -> QR frames / Nearby ----
+    /**
+     * What gets shared. With includeEarlier (default) a handover for shift N carries every given/received
+     * handover of the same day up to N: Evening -> Night also sends the Day (morning) data.
+     */
+    fun bundle(includeEarlier: Boolean, allWards: Boolean): List<Handover> = all.value.filter { h ->
+        h.date == date.toString() && h.status != Status.DRAFT && (allWards || h.ward == ward?.id) &&
+            (if (includeEarlier) h.shift.ordinal <= shift.ordinal else h.shift == shift)
+    }.sortedWith(compareBy<Handover>({ it.shift.ordinal }, { it.ward }, { it.bed }))
+
+    fun payload(list: List<Handover>): String {
         val bos = ByteArrayOutputStream()
-        GZIPOutputStream(bos).use { it.write(json.encodeToString(ser, items.filter { h -> h.shift == s && h.ward == ward.id }).toByteArray()) }
+        GZIPOutputStream(bos).use { it.write(json.encodeToString(ser, list).toByteArray()) }
         return Base64.encodeToString(bos.toByteArray(), flags)
     }
     fun frames(p: String, n: Int = 700): List<String> = p.chunked(n).let { c -> if (c.isEmpty()) listOf("") else c.mapIndexed { i, d -> "QIP1:$i:${c.size}:$d" } }
 
     fun import(p: String): String = try {
-        val clean = p.trim()
-        val raw = GZIPInputStream(ByteArrayInputStream(Base64.decode(clean, flags))).readBytes().decodeToString()
+        val raw = GZIPInputStream(ByteArrayInputStream(Base64.decode(p.trim(), flags))).readBytes().decodeToString()
         var n = 0; var merged = 0
+        val cur = all.value
         json.decodeFromString(ser, raw).forEach { h ->
-            val mine = items.firstOrNull { it.id == h.id }
-            val inInbox = inbox.indexOfFirst { it.id == h.id }
+            val mine = cur.firstOrNull { it.id == h.id }
+            val inIdx = inbox.indexOfFirst { it.id == h.id }
             when {
-                mine == null && inInbox < 0 -> { inbox.add(h); n++ }
+                mine == null && inIdx < 0 -> { inbox.add(h); n++ }
                 mine == null -> {
-                    val ex = inbox[inInbox]
-                    if (ex == h) { /* identical */ }
-                    else if (h.version > ex.version || (h.version == ex.version && h.status.ordinal >= ex.status.ordinal)) { inbox[inInbox] = h; merged++ }
-                    else { /* keep newer existing */ }
+                    val ex = inbox[inIdx]
+                    if (ex != h && (h.version > ex.version || (h.version == ex.version && h.status.ordinal >= ex.status.ordinal))) { inbox[inIdx] = h; merged++ }
                 }
-                mine == h -> { /* identical, ignore */ }
-                h.version > mine.version && h.status.ordinal >= mine.status.ordinal -> {
-                    val i = items.indexOfFirst { it.id == h.id }; if (i >= 0) items[i] = h; merged++
-                }
-                mine.version > h.version && mine.status.ordinal >= h.status.ordinal -> { /* keep local */ }
-                else -> {
-                    if (conflicts.none { it.first.id == h.id || it.second.id == h.id }) conflicts.add(mine to h)
-                }
+                mine == h -> { }
+                h.version > mine.version && h.status.ordinal >= mine.status.ordinal -> { bg { dao.put(h.toRow()) }; merged++ }
+                mine.version > h.version && mine.status.ordinal >= h.status.ordinal -> { }
+                else -> if (conflicts.none { it.first.id == h.id }) conflicts.add(mine to h)
             }
         }
-        note("Imported payload: $n new, $merged updated")
-        persist()
+        savePending(); note("Imported payload: $n new, $merged updated")
         when { n == 0 && merged == 0 && conflicts.isEmpty() -> "Nothing new to import"; n == 0 && merged == 0 -> "Conflicts need review"; else -> "Imported $n new, $merged updated" }
     } catch (_: Exception) { "Invalid payload" }
 
-    // ---- export helpers ----
-    fun reportCsv(): String = buildString {
+    // ---- export ----
+    private fun stamp(ts: Long, p: String = "yyyy-MM-dd HH:mm:ss") = SimpleDateFormat(p, Locale.US).format(Date(ts))
+    fun reportCsv(items: List<Handover>): String = buildString {
         appendLine("ward,date,shift,bed,patient,severity,status,givenBy,receivedBy,readBack,score,openTasks,version")
-        items.sortedWith(compareBy(Handover::ward).thenBy { it.date }.thenBy { it.shift.ordinal }.thenBy { it.bed }).forEach { h ->
-            fun q(s: String?) = "\"" + (s ?: "").replace("\"", "\"\"") + "\""
-            appendLine(listOf(q(h.ward), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), pendingCount(h).toString(), h.version.toString()).joinToString(","))
+        fun q(s: String?) = "\"" + (s ?: "").replace("\"", "\"\"") + "\""
+        items.sortedWith(compareBy<Handover>({ it.date }, { it.ward }, { it.shift.ordinal }, { it.bed })).forEach { h ->
+            appendLine(listOf(q(h.ward), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), h.openTasks.toString(), h.version.toString()).joinToString(","))
         }
     }
-
     fun logCsv(): String = buildString {
         appendLine("time,text,hash")
-        log.forEach { e -> val t = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.ts)); appendLine("\"$t\",\"${e.text.replace("\"", "\"\"")}\",\"${e.hash}\"") }
+        log.value.forEach { e -> appendLine("\"${stamp(e.ts)}\",\"${e.text.replace("\"", "\"\"")}\",\"${e.hash}\"") }
     }
-
-    fun reportText(): String = buildString {
+    fun reportText(items: List<Handover>, label: String): String = buildString {
         val n = items.size.coerceAtLeast(1)
-        appendLine("Baton QIP-SBAR report")
-        appendLine("Generated: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())}")
-        appendLine("By: $meLabel")
-        appendLine()
+        fun avg(f: (Handover) -> Int) = items.sumOf { f(it) } / n.toFloat()
+        appendLine("Baton QIP-SBAR report · $label")
+        appendLine("Generated: ${stamp(System.currentTimeMillis(), "yyyy-MM-dd HH:mm")} by $meLabel"); appendLine()
         appendLine("Handovers: ${items.size}")
         appendLine("Avg completeness: %.1f / 8".format(items.sumOf { it.score } / n.toFloat()))
-        fun avg(f: (Handover) -> Int) = items.sumOf { f(it) } / n.toFloat()
-        appendLine("  Situation: %.2f/2".format(avg { sec(it.sbar.s) }))
-        appendLine("  Background: %.2f/2".format(avg { sec(it.sbar.b) }))
-        appendLine("  Assessment: %.2f/2".format(avg { sec(it.sbar.a) }))
-        appendLine("  Recommendation: %.2f/2".format(avg { sec(it.sbar.r, true) }))
-        val given = items.count { it.status != Status.DRAFT }.coerceAtLeast(1)
-        val rcv = items.filter { it.status == Status.RECEIVED }
+        appendLine("  Situation: %.2f/2".format(avg { sec(it.sbar.s) })); appendLine("  Background: %.2f/2".format(avg { sec(it.sbar.b) }))
+        appendLine("  Assessment: %.2f/2".format(avg { sec(it.sbar.a) })); appendLine("  Recommendation: %.2f/2".format(avg { sec(it.sbar.r, true) }))
+        val given = items.count { it.status != Status.DRAFT }.coerceAtLeast(1); val rcv = items.filter { it.status == Status.RECEIVED }
         appendLine("Acknowledged: ${rcv.size}/$given (${100 * rcv.size / given}%)")
-        appendLine("Read-back: ${rcv.count { it.readBack }}/${rcv.size.coerceAtLeast(1)} (${100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1)}%)")
-        appendLine()
-        Shift.values().forEach { s ->
-            val l = items.filter { it.shift == s }
-            if (l.isNotEmpty()) appendLine("${s.label}: %.1f/8 over ${l.size} handovers".format(l.sumOf { it.score } / l.size.toFloat()))
-        }
-        appendLine()
-        appendLine("Audit log:")
-        log.forEach { e -> val t = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.ts)); appendLine("[$t] ${e.text} #${e.hash}") }
+        appendLine("Read-back: ${rcv.count { it.readBack }}/${rcv.size.coerceAtLeast(1)} (${100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1)}%)"); appendLine()
+        Shift.values().forEach { s -> val l = items.filter { it.shift == s }; if (l.isNotEmpty()) appendLine("${s.label}: %.1f/8 over ${l.size} handovers".format(l.sumOf { it.score } / l.size.toFloat())) }
+        appendLine(); appendLine("Audit log:")
+        log.value.forEach { e -> appendLine("[${stamp(e.ts)}] ${e.text} #${e.hash}") }
     }
-
 }
 
 /** Feed scanned QR strings; returns the full payload once all frames are in. */
@@ -290,7 +285,7 @@ class QrAssembler {
         if (total == 0) total = tot
         if (tot != total) { parts.clear(); total = tot }
         parts[idx] = p[3]
-        return if (parts.size == total) (0 until total).mapNotNull { parts[it] }.joinToString("").takeIf { parts.size == total } else null
+        return if (parts.size == total) (0 until total).mapNotNull { parts[it] }.joinToString("") else null
     }
     fun reset() { parts.clear(); total = 0 }
     fun progress(): Pair<Int, Int> = parts.size to total

@@ -1,0 +1,209 @@
+package com.qip.sbar
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+// ---------- Tasks ----------
+@Composable fun TasksScreen(vm: QipVm) {
+    val day by vm.day.collectAsState()
+    var scope by remember { mutableStateOf(0) }
+    val rows = day.filter { it.ward == vm.ward?.id && (scope == 1 || it.shift == vm.shift) }
+        .flatMap { h -> h.tasks.map { h to it } }
+        .sortedWith(compareBy<Pair<Handover, Task>>({ it.second.done }, { it.first.shift.ordinal }, { it.first.bed }))
+    Column(Modifier.fillMaxSize()) {
+        Head("From the R in SBAR", "Tasks") { Chip("${rows.count { !it.second.done }} open", CA) }
+        Seg(listOf("This shift", "Whole day"), scope) { scope = it }
+        if (rows.isEmpty()) Empty("No tasks", "Add tasks or if-then actions in the Recommendation step of a handover.")
+        else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(rows, key = { it.second.id }) { (h, t) ->
+                Panel(click = { vm.toggle(h, t) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(t.done, { vm.toggle(h, t) }, colors = CheckboxDefaults.colors(checkedColor = CA, uncheckedColor = Mu, checkmarkColor = On))
+                        Column(Modifier.weight(1f)) {
+                            T(t.text, if (t.done) Mu else Tx, 14)
+                            T("Bed ${h.bed} · ${h.shift.label}${t.from?.let { " · carried from ${it.label}" } ?: ""}", Mu, 11)
+                        }
+                        Chip(h.sev.title(), h.sev.col())
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Inbox ----------
+@Composable fun InboxScreen(vm: QipVm) {
+    var p by remember { mutableStateOf("") }; var msg by remember { mutableStateOf("") }
+    var scan by remember { mutableStateOf(false) }
+    val asm = remember { QrAssembler() }
+    var prog by remember { mutableStateOf(0 to 0) }
+    var ack by remember { mutableStateOf<List<Handover>?>(null) }
+    val ctx = LocalContext.current
+
+    ack?.let { list ->
+        AlertDialog(
+            onDismissRequest = { ack = null },
+            title = { Text(if (list.size == 1) "Read-back confirmation" else "Acknowledge ${list.size} handovers") },
+            text = {
+                Text(
+                    if (list.size == 1) "Confirm you received and read back Bed ${list[0].bed} (${list[0].patient}).\n\nS: ${list[0].sbar.s.take(120)}\nR: ${list[0].sbar.r.take(120)}"
+                    else "Confirm you received and read back all ${list.size} handovers in this bundle (${list.map { it.shift.label }.distinct().joinToString(" + ")})."
+                )
+            },
+            confirmButton = { TextButton({ list.forEach { vm.acknowledge(it, true) }; ack = null; msg = "Acknowledged with read-back" }) { Text("Acknowledge + read-back ✓") } },
+            dismissButton = { TextButton({ list.forEach { vm.acknowledge(it, false) }; ack = null; msg = "Acknowledged (no read-back)" }) { Text("Acknowledge only") } }
+        )
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Head("Received offline", "Inbox") }
+        if (vm.inbox.size > 1) item {
+            Panel {
+                T("${vm.inbox.size} handovers received", Tx, 15, FontWeight.Bold)
+                T("A bundle includes the earlier shifts of the day.", Mu, 12)
+                Spacer(Modifier.height(10.dp)); Btn("Review & acknowledge all", Modifier.fillMaxWidth()) { ack = vm.inbox.toList() }
+            }
+        }
+        if (vm.inbox.isEmpty() && vm.conflicts.isEmpty()) item { Empty("Nothing waiting", "Scan the sender's QR code, receive over Nearby, or paste a payload below.") }
+        items(vm.inbox.sortedWith(compareBy<Handover>({ it.date }, { it.shift.ordinal }, { it.bed })), key = { "in-${it.id}-${it.version}" }) { h ->
+            Panel {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Chip("${h.ward} · ${h.shift.label}", Pr); Chip(h.sev.title(), h.sev.col()) }
+                Spacer(Modifier.height(8.dp))
+                T("Bed ${h.bed} · ${h.patient}", Tx, 15, FontWeight.Bold)
+                T("from ${h.givenBy ?: "unknown"} · v${h.version}${h.givenAt?.let { " · ${fmt(it)}" } ?: ""}", Mu, 12)
+                Spacer(Modifier.height(6.dp))
+                T("S: ${h.sbar.s.take(110)}", Mu, 12); T("R: ${h.sbar.r.take(110)}", Mu, 12)
+                TextButton({ ack = listOf(h) }) { Text("Review & acknowledge") }
+            }
+        }
+        items(vm.conflicts.toList(), key = { "cf-${it.first.id}-${it.second.version}" }) { pair ->
+            Panel {
+                T("Conflict · Bed ${pair.first.bed} (${pair.first.ward} ${pair.first.shift.label})", CB, 14, FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                T("Mine: v${pair.first.version} · ${pair.first.status.name.lowercase()} · ${pair.first.givenBy ?: "-"}", Mu, 12)
+                T("S: ${pair.first.sbar.s.take(80)}", Mu, 11); T("R: ${pair.first.sbar.r.take(80)}", Mu, 11)
+                Spacer(Modifier.height(6.dp))
+                T("Theirs: v${pair.second.version} · ${pair.second.status.name.lowercase()} · ${pair.second.givenBy ?: "-"}", Mu, 12)
+                T("S: ${pair.second.sbar.s.take(80)}", Mu, 11); T("R: ${pair.second.sbar.r.take(80)}", Mu, 11)
+                Row { TextButton({ vm.resolve(pair, pair.first) }) { Text("Keep mine") }; TextButton({ vm.resolve(pair, pair.second) }) { Text("Take theirs") } }
+            }
+        }
+        item {
+            Panel {
+                Cap("Receive"); Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Btn(if (scan) "Stop scan" else "Scan QR", Modifier.weight(1f)) { scan = !scan; if (!scan) { asm.reset(); prog = 0 to 0 } }
+                    Ghost("Copy my bundle", Modifier.weight(1f)) { val t = vm.payload(vm.bundle(true, false)); copyText(ctx, "payload", t); msg = "Copied your ${vm.shift.label} bundle" }
+                }
+                if (scan) {
+                    Spacer(Modifier.height(10.dp))
+                    T("Point the camera at the sender's QR. Keep it steady; frames are collected automatically.", Mu, 12)
+                    if (prog.second > 0) T("Frames: ${prog.first}/${prog.second}", Pr, 12, FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    QrScanner(Modifier.fillMaxWidth().height(260.dp).clip(Shapes18)) { value ->
+                        val full = asm.add(value); prog = asm.progress()
+                        if (full != null) { msg = vm.import(full); asm.reset(); prog = 0 to 0; scan = false }
+                        else if (!value.startsWith("QIP1:")) {
+                            val res = vm.import(value)
+                            if (!res.contains("Invalid")) { msg = res; asm.reset(); prog = 0 to 0; scan = false }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Field(p, { p = it }, "Paste payload (fallback)", Modifier.fillMaxWidth(), single = false, min = 2)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Btn("Import", Modifier.weight(1f)) { if (p.isNotBlank()) { msg = vm.import(p); p = "" } }
+                    Ghost("Reset scan", Modifier.weight(1f)) { asm.reset(); prog = 0 to 0; msg = "Scanner reset" }
+                }
+                if (msg.isNotBlank()) { Spacer(Modifier.height(8.dp)); T(msg, if (msg.contains("Invalid") || msg.contains("onflict")) CS else CA, 12) }
+            }
+        }
+    }
+}
+
+// ---------- Report + Log ----------
+@Composable fun ReportScreen(vm: QipVm) {
+    val all by vm.all.collectAsState(); val log by vm.log.collectAsState()
+    var t by remember { mutableStateOf(0) }; var period by remember { mutableStateOf(0) }
+    val ctx = LocalContext.current
+    val today = vm.date.toString(); val weekAgo = vm.date.minusDays(6).toString()
+    val label = listOf("Selected day", "Last 7 days", "All time")[period]
+    val shown = all.filter { when (period) { 0 -> it.date == today; 1 -> it.date in weekAgo..today; else -> true } }
+
+    Column(Modifier.fillMaxSize()) {
+        Head("QIP · full history on this device", "Report")
+        Seg(listOf("Summary", "Log"), t) { t = it }
+        if (t == 1) LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Ghost("Export log CSV", Modifier.weight(1f)) { shareTextFile(ctx, "baton-audit-log.csv", "text/csv", vm.logCsv()) }
+                    Ghost("Share report", Modifier.weight(1f)) { shareTextFile(ctx, "baton-report.txt", "text/plain", vm.reportText(all, "all time")) }
+                }
+                Spacer(Modifier.height(6.dp)); T("Append-only and hash-chained. Stored on this device.", Mu, 11)
+            }
+            if (log.isEmpty()) item { T("No log entries yet.", Mu, 12) }
+            items(log.reversed(), key = { "${it.ts}-${it.hash}" }) { e ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.width(2.dp).height(34.dp).background(Line))
+                    Column(Modifier.weight(1f)) { T(e.text, Tx, 12); T("${fmtFull(e.ts)} · #${e.hash}", Mu, 10) }
+                }
+            }
+        } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Seg(listOf("Day", "7 days", "All"), period, Modifier.padding(16.dp, 0.dp)) { period = it }
+            Spacer(Modifier.height(10.dp))
+            if (shown.isEmpty()) Empty("No data for $label", "Handovers you create and receive appear here.")
+            else Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val n = shown.size
+                val rows = listOf(
+                    Triple("Situation", CS, { h: Handover -> sec(h.sbar.s) }), Triple("Background", CB, { h: Handover -> sec(h.sbar.b) }),
+                    Triple("Assessment", CA, { h: Handover -> sec(h.sbar.a) }), Triple("Recommendation", CR, { h: Handover -> sec(h.sbar.r, true) })
+                )
+                val avgs = rows.map { r -> shown.sumOf { r.third(it) } / n.toFloat() }
+                Panel {
+                    Cap("Avg completeness · $label"); Spacer(Modifier.height(4.dp))
+                    T("%.1f / 8".format(shown.sumOf { it.score } / n.toFloat()), Tx, 40, FontWeight.Bold)
+                    rows.forEachIndexed { i, r ->
+                        Spacer(Modifier.height(10.dp)); T("${r.first}  %.1f/2".format(avgs[i]), r.second, 12, FontWeight.Bold)
+                        LinearProgressIndicator({ (avgs[i] / 2f).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(5.dp)), r.second, S3)
+                    }
+                }
+                val given = shown.count { it.status != Status.DRAFT }.coerceAtLeast(1)
+                val rcv = shown.filter { it.status == Status.RECEIVED }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Stat("${100 * rcv.size / given}%", "Acknowledged", CA, Modifier.weight(1f))
+                    Stat("${100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1)}%", "Read-back", Pr, Modifier.weight(1f))
+                    Stat("$n", "Handovers", Tx, Modifier.weight(1f))
+                }
+                Panel {
+                    Cap("By shift"); Spacer(Modifier.height(6.dp))
+                    Shift.values().forEach { s -> val l = shown.filter { it.shift == s }; if (l.isNotEmpty()) T("${s.label}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
+                    Spacer(Modifier.height(8.dp)); Cap("By ward"); Spacer(Modifier.height(6.dp))
+                    vm.wards.forEach { w -> val l = shown.filter { it.ward == w.id }; if (l.isNotEmpty()) T("${w.name}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
+                }
+                val tips = listOf("Make a one-line situation mandatory before Give.", "Add code status, allergies and key meds to Background.", "Require a working impression, not just 'stable'.", "Require an if-then contingency for every unstable/watch patient.")
+                val weak = avgs.indexOf(avgs.minOrNull() ?: 0f)
+                Panel { T("How to improve", CB, 14, FontWeight.Bold); Spacer(Modifier.height(4.dp)); T("${rows[weak].first} is the weakest section. ${tips[weak]}", Tx, 13) }
+                Panel {
+                    Cap("Export"); Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Ghost("Report CSV", Modifier.weight(1f)) { shareTextFile(ctx, "baton-qip-report.csv", "text/csv", vm.reportCsv(shown)) }
+                        Ghost("Report text", Modifier.weight(1f)) { shareTextFile(ctx, "baton-qip-report.txt", "text/plain", vm.reportText(shown, label)) }
+                    }
+                }
+                T("Baton is a communication/QIP aid, not a medical record. Data stays on this device.", Mu, 11)
+            }
+        }
+    }
+}

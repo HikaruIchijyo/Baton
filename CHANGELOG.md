@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-09 (pre-release)
+
+### Changed
+- Adopted the Baton 0.2 design across the whole UI (new shell, day strip, patient cards, profile flow, and screen layout) while keeping offline/on-device behavior.
+- Restored the built-in SBAR example template in the editor ("Use example" per section).
+- Updated version to `0.2.1`.
+
 ## 0.1.2 - 2026-12-08 (pre-release)
 
 ### Changed

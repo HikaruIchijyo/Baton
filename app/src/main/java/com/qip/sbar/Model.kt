@@ -1,27 +1,38 @@
 package com.qip.sbar
 
 import kotlinx.serialization.Serializable
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.UUID
 
 @Serializable enum class Shift(val label: String, val range: String) { DAY("Day", "08–14"), EVENING("Evening", "14–20"), NIGHT("Night", "20–08") }
 @Serializable enum class Sev { UNSTABLE, WATCH, STABLE }
 @Serializable enum class Status { DRAFT, GIVEN, RECEIVED }
 
-/** type: "ER", "IPD" or "ICU". Every handover belongs to exactly one ward. */
+/** type: "ER", "IPD", "ICU", "OR" or "Other". Every handover belongs to exactly one ward. */
 @Serializable data class Ward(val id: String, val name: String, val type: String)
 
 @Serializable data class Task(val id: String = UUID.randomUUID().toString(), val text: String, val done: Boolean = false, val from: Shift? = null)
 @Serializable data class Sbar(val s: String = "", val b: String = "", val a: String = "", val r: String = "")
 
-@Serializable data class Profile(val name: String = "", val role: String = "Nurse")
+/** shift = the shift this person works (asked in the profile). */
+@Serializable data class Profile(val name: String = "", val role: String = "Doctor", val shift: Shift = Shift.DAY)
 
-/** One patient, one shift. id = ward|date|shift|bed, so every record is tied to a shift and a doctor. */
+@Serializable data class LogEntry(val ts: Long, val text: String, val hash: String)
+
+/** One patient, one shift, one day. id = ward|date|shift|bed. `date` is the date the shift STARTED (Night 20:00-08:00 belongs to the evening it began). */
 @Serializable data class Handover(
     val date: String, val shift: Shift, val ward: String, val bed: String, val patient: String,
     val sev: Sev = Sev.STABLE, val sbar: Sbar = Sbar(), val tasks: List<Task> = emptyList(),
     val givenBy: String? = null, val givenAt: Long? = null, val receivedBy: String? = null,
     val readBack: Boolean = false, val version: Int = 1, val status: Status = Status.DRAFT, val triage: Int? = null
 ) { val id: String get() = "$ward|$date|${shift.name}|$bed" }
+
+object Shifts {
+    fun current(t: LocalDateTime = LocalDateTime.now()): Shift = when (t.hour) { in 8..13 -> Shift.DAY; in 14..19 -> Shift.EVENING; else -> Shift.NIGHT }
+    /** Night shift after midnight still belongs to the previous day. */
+    fun date(t: LocalDateTime = LocalDateTime.now()): LocalDate = if (t.hour < 8) t.toLocalDate().minusDays(1) else t.toLocalDate()
+}
 
 /** QIP completeness: each of S/B/A/R scored 0-2 (R needs an if-then for 2). Max 8. */
 fun sec(t: String, needIf: Boolean = false) = when {
@@ -30,6 +41,7 @@ fun sec(t: String, needIf: Boolean = false) = when {
     else -> 2
 }
 val Handover.score: Int get() = sec(sbar.s) + sec(sbar.b) + sec(sbar.a) + sec(sbar.r, true)
+val Handover.openTasks: Int get() = tasks.count { !it.done }
 
 fun Handover.rNeedsIf() = sev != Sev.STABLE
 fun Handover.canGive(): String? = when {

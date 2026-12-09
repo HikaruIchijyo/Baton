@@ -4,7 +4,7 @@
 
 [![Android CI / Release](https://github.com/HikaruIchijyo/Baton/actions/workflows/android.yml/badge.svg)](https://github.com/HikaruIchijyo/Baton/actions/workflows/android.yml)
 [![Release](https://img.shields.io/github/v/release/HikaruIchijyo/Baton?include_prereleases&label=release)](https://github.com/HikaruIchijyo/Baton/releases)
-[![License](https://img.shields.io/badge/license-TBD-lightgrey)](#license)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF)
 
@@ -17,24 +17,24 @@ Baton is an offline Android app for clinical shift handovers using the **SBAR** 
 
 ## Features
 
-- **Ward + shift handovers** (ER / IPD / ICU, Day / Evening / Night) with per-bed patient cards.
-- **SBAR editor** with severity/ESI, completeness score (0–8), and an if-then recommendation prompt for unstable/watch patients.
+- **Ward + shift handovers** (ER / IPD / ICU / OR, Day / Evening / Night) with per-bed patient cards and a day strip (Today + history). The UI shows one day at a time; history stays on-device.
+- **SBAR editor** with severity/ESI, completeness score (0–8), quick-insert chips, a built-in example per section, and an if-then recommendation prompt for unstable/watch patients.
 - **Tasks from Recommendation** (if-then actions) with carry-forward of unfinished tasks to the next handover.
 - **Give / receive workflow**: giver recorded, receiver acknowledgement with read-back confirmation.
 - **Offline sharing (no server)**:
-  - Animated multi-frame QR payload (JSON → gzip → base64) for scan-to-import.
+  - Single QR for normal handovers; automatically switches to animated multi-frame QR for large payloads (JSON → gzip → base64).
   - Camera QR scan (CameraX + ML Kit) that reassembles frames automatically.
   - Nearby Connections (Wi‑Fi Direct / Bluetooth) peer-to-peer send/receive.
-  - Copy/paste payload fallback.
+  - Copy/paste payload fallback. Bundles can include earlier shifts of the same day.
 - **QIP report**: average completeness per S/B/A/R, by shift and by ward, % acknowledged, % read-back, weakest section + improvement tip.
-- **Audit log**: append-only, hash-chained log of key actions (create/edit/give/receive/task/conflict/resolve/export context).
+- **Audit log**: append-only, hash-chained log of key actions.
 - **Export**: share report/log as CSV or text via the Android share sheet.
-- **Local persistence**: handovers, profile, and log saved on-device (no account, no backend).
+- **Local persistence**: Room database (`baton.db`) on-device (no account, no backend); existing v0.1.x state is imported once on first launch.
 - **Conflict handling**: version-aware import with side-by-side conflict resolution.
 
 ## Download
 
-Get the APK from the [Releases](../../releases) page (latest pre-release: **v0.1.2**). Install the `baton-0.1.2.apk` (**release**, R8-minified/shrunk) asset on your Android device (Android 8.0+).
+Get the APK from the [Releases](../../releases) page (latest pre-release: **v0.2.1**). Install the `baton-0.2.1.apk` (**release**, R8-minified/shrunk) asset on your Android device (Android 8.0+).
 
 ## Build (CI)
 
@@ -42,7 +42,7 @@ This repo is built with GitHub Actions (no local build required).
 
 - Workflow: `.github/workflows/android.yml`
 - Push/PR: builds the **release** APK (R8 minified/shrunk).
-- Tag `v0.1.2` (or `0.1.2`): builds and publishes a **pre-release** with the APK attached and changelog notes.
+- Tag `v0.2.1` (or `0.2.1`): builds and publishes a **pre-release** with the APK attached and changelog notes.
 
 Local build (optional, if you have Android SDK/Gradle):
 
@@ -67,7 +67,7 @@ Local build (optional, if you have Android SDK/Gradle):
 ## Project
 
 - Package: `com.qip.sbar`
-- Version: `0.1.1`
+- Version: `0.2.1`
 
 ## License
 
