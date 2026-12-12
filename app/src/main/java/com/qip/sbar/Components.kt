@@ -142,10 +142,10 @@ fun copyText(ctx: Context, label: String, text: String) {
     }
 
 @Composable fun Seg(opts: List<String>, sel: Int, mod: Modifier = Modifier.padding(16.dp, 8.dp), on: (Int) -> Unit) =
-    Row(mod.fillMaxWidth().clip(CircleShape).background(S2).padding(4.dp), Arrangement.spacedBy(4.dp)) {
+    Row(mod.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(CircleShape).background(S2).padding(4.dp), Arrangement.spacedBy(4.dp)) {
         opts.forEachIndexed { i, o ->
-            Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).background(if (i == sel) Pr else Color.Transparent).tap { on(i) }, Alignment.Center) {
-                T(o, if (i == sel) On else Mu, 12, FontWeight.Bold)
+            Box(Modifier.widthIn(min = 88.dp).heightIn(min = 44.dp).clip(CircleShape).background(if (i == sel) Pr else Color.Transparent).tap { on(i) }.padding(horizontal = 14.dp), Alignment.Center) {
+                T(o, if (i == sel) On else Mu, 12, FontWeight.Bold, max = 1)
             }
         }
     }
