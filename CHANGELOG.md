@@ -7,6 +7,11 @@
 
 # Changelog
 
+## 0.3.6 - 2026-12-12 (pre-release)
+
+### Fixed
+- Fixed backup Store compile error (missing app context reference) that broke v0.3.5 CI build.
+
 ## 0.3.5 - 2026-12-12 (pre-release)
 
 ### Fixed

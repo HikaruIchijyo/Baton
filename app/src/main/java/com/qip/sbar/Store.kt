@@ -35,6 +35,7 @@ import javax.crypto.spec.SecretKeySpec
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QipVm(app: Application) : AndroidViewModel(app) {
+    private val ctx: Context = app.applicationContext
     private val dao = BatonDb.get(app).dao()
     private val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher() // one writer = ordered writes
     private val prefs = app.getSharedPreferences("baton", Context.MODE_PRIVATE)
@@ -403,6 +404,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     fun clearBackupPassword() {
         prefs.edit().remove("backup_pass").apply(); backupHasPass = false
+        backupAuto = false; autoBackupJob?.cancel(); autoBackupJob = null; prefsSave()
     }
 
     fun setBackupLocation(uri: Uri, persist: Boolean = false) {
@@ -414,12 +416,13 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         backupUri = uri.toString(); backupError = null; prefsSave()
     }
     fun clearBackupLocation() {
+        autoBackupJob?.cancel(); autoBackupJob = null
         backupUri = null; backupAuto = false; backupError = null; prefsSave()
     }
     fun setAutoBackup(enabled: Boolean) {
         backupAuto = enabled && backupUri != null && backupHasPass
         backupError = null; prefsSave()
-        if (backupAuto) scheduleAutoBackup(immediate = true)
+        if (backupAuto) scheduleAutoBackup(immediate = true) else { autoBackupJob?.cancel(); autoBackupJob = null }
     }
 
     fun scheduleAutoBackup(immediate: Boolean = false) {

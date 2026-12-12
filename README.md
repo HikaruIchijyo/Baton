@@ -38,7 +38,7 @@ Baton is an offline Android app for clinical shift handovers using the **SBAR** 
 
 ## Download
 
-Get the APK from the [Releases](../../releases) page (latest pre-release: **v0.3.5**). Install the `baton-0.3.5.apk` (**release**, R8-minified/shrunk) asset on your Android device (Android 8.0+).
+Get the APK from the [Releases](../../releases) page (latest pre-release: **v0.3.6**). Install the `baton-0.3.6.apk` (**release**, R8-minified/shrunk) asset on your Android device (Android 8.0+).
 
 ## Build (CI)
 
@@ -71,7 +71,7 @@ Local build (optional, if you have Android SDK/Gradle):
 ## Project
 
 - Package: `com.qip.sbar`
-- Version: `0.3.5`
+- Version: `0.3.6`
 
 ## License
 
