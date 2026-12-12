@@ -227,7 +227,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
         when {
             w == null -> Empty("Add your ward", "Start with ER or add your ward. Existing handovers are kept even if a ward is removed later.", "Add ward") { addWard = true }
             list.isEmpty() -> Empty("No handovers for ${vm.shift.label}", if (vm.date == Shifts.date()) "Tap ＋ Patient to start this shift's handover." else "Nothing was recorded for this shift on this day.")
-            else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Stat("${list.size}", "Patients", Tx, Modifier.weight(1f))

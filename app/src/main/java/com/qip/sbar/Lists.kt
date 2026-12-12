@@ -68,7 +68,7 @@ import androidx.compose.ui.unit.dp
         )
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Head("Received offline", "Inbox") }
         if (vm.inbox.size > 1) item {
             Panel {
@@ -147,7 +147,7 @@ import androidx.compose.ui.unit.dp
     Column(Modifier.fillMaxSize()) {
         Head("QIP · full history on this device", "Report")
         Seg(listOf("Summary", "Log"), t) { t = it }
-        if (t == 1) LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (t == 1) LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Ghost("Export log CSV", Modifier.weight(1f)) { shareTextFile(ctx, "baton-audit-log.csv", "text/csv", vm.logCsv()) }
@@ -162,7 +162,7 @@ import androidx.compose.ui.unit.dp
                     Column(Modifier.weight(1f)) { T(e.text, Tx, 12); T("${fmtFull(e.ts)} · #${e.hash}", Mu, 10) }
                 }
             }
-        } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
             Seg(listOf("Day", "7 days", "All"), period, Modifier.padding(16.dp, 0.dp)) { period = it }
             Spacer(Modifier.height(10.dp))
             if (shown.isEmpty()) Empty("No data for $label", "Handovers you create and receive appear here.")

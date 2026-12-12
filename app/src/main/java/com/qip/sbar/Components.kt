@@ -180,8 +180,8 @@ fun copyText(ctx: Context, label: String, text: String) {
 
 @Composable fun BatonLogo(dp: Dp) = Canvas(Modifier.size(dp)) {
     val u = this.size.minDimension / 108f
-    drawRoundRect(Brush.linearGradient(listOf(Color(0xFF0B1226), Color(0xFF1B2C66))), cornerRadius = CornerRadius(24f * u, 24f * u))
-    val cols = listOf(Color(0xFF7AA7FF), Color(0xFF6BE0B0), Color(0xFFFFC46B))
+    drawRoundRect(Brush.linearGradient(listOf(Bg, Bg2)), cornerRadius = CornerRadius(24f * u, 24f * u))
+    val cols = listOf(Pr, CS, CB)
     listOf(-80f, 40f, 160f).forEachIndexed { i, a ->
         drawArc(cols[i], a, 100f, false, Offset(26f * u, 26f * u), Size(56f * u, 56f * u), style = Stroke(6f * u, cap = StrokeCap.Round))
     }

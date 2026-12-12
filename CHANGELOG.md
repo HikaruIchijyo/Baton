@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5 - 2026-12-12 (pre-release)
+
+### Fixed
+- Tab screens no longer hide the bottom buttons (e.g. Import/Reset on the Inbox "Receive" panel) behind the floating dock: scrollable lists on tab screens now keep 110dp bottom padding.
+- Launcher icon and the in-app BatonLogo now use the app's Stream palette (dark background #0B0C0F→#101216, arcs in Pr/CS/CB) instead of the old navy/blue/amber mix.
+
+
 ## 0.2.4 - 2026-12-12 (pre-release)
 
 ### Changed
