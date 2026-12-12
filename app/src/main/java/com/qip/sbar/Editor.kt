@@ -170,9 +170,11 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
     }
     val exists = saved.any { it.id == originalId }
     val clash = saved.any { it.id == h.id && h.id != originalId }
+    val sameBed = saved.firstOrNull { it.id != originalId && it.ward == h.ward && it.date == h.date && it.shift == h.shift && it.bed.equals(h.bed, true) && !it.archived }
     val ward = vm.wards.firstOrNull { it.id == h.ward }
     val cols = listOf(CS, CB, CA, CR)
     val names = listOf("Situation", "Background", "Assessment", "Recommendation")
+    val carryCandidates = remember(h.ward, h.bed, h.date, h.shift, saved.size) { vm.carryForwardCandidates(h).filter { it.bed.equals(h.bed, true) || h.bed.isBlank() }.take(8) }
     val hints = listOf(
         "What is happening right now?", "Context that led here: history, meds, code status, lines.",
         "What do you think the problem is, and is it getting better or worse?", "What do you want done? Include an if-then for watch/unstable patients."
@@ -231,8 +233,22 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
                 Field(h.bed, { h = h.copy(bed = it.trim()) }, "Bed", Modifier.weight(1f))
                 Field(h.patient, { h = h.copy(patient = it) }, "Patient", Modifier.weight(2f))
             }
+            if (sameBed != null) T("Duplicate bed warning: Bed ${sameBed.bed} already exists for ${sameBed.shift.label} ${sameBed.date} in this ward (${sameBed.patient.ifBlank { "unnamed" }}).", CB, 12)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { Sev.values().forEach { s -> Pill(s.title(), h.sev == s, s.col(), Modifier.weight(1f)) { h = h.copy(sev = s) } } }
+            Cap("Acuity / status")
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                listOf(null to "Auto", Acuity.STABLE to "Stable", Acuity.WATCH to "Watch", Acuity.CRITICAL to "Critical").forEach { (a, label) ->
+                    val sel = h.acuity == a
+                    Pill(label, sel, when(a){Acuity.CRITICAL->CS; Acuity.WATCH->CB; Acuity.STABLE->CA; null->Pr}, Modifier.weight(1f)) { h = h.copy(acuity = a) }
+                }
+            }
             if (ward?.type == "ER") Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) { (1..5).forEach { n -> Pill("ESI $n", h.triage == n, Pr, Modifier.weight(1f)) { h = h.copy(triage = n) } } }
+            Panel {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { T("Discharge / archive", Tx, 15, FontWeight.Bold); T("Archived handovers stay in history/export/backup but are hidden from active list.", Mu, 12) }
+                    Switch(h.archived, { checked -> h = h.copy(archived = checked, archivedAt = if (checked) System.currentTimeMillis() else null) })
+                }
+            }
 
             // ---- Clinical scores (outside SBAR) ----
             Panel {
@@ -279,6 +295,39 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
                             showAddScore = false
                         }
                         Ghost("Cancel", Modifier.fillMaxWidth()) { showAddScore = false }
+                    }
+                }
+            }
+
+            Panel {
+                Cap("Vitals / observations"); Spacer(Modifier.height(4.dp))
+                T("Timestamped entries. Included in backup/export/report.", Mu, 12)
+                Spacer(Modifier.height(8.dp))
+                if (h.vitals.isEmpty()) T("No vitals recorded yet.", Mu, 12)
+                h.vitals.sortedByDescending { it.at }.take(8).forEach { v ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            T("${fmt(v.at)} · T ${v.temp.ifBlank { "-" }} HR ${v.hr.ifBlank { "-" }} RR ${v.rr.ifBlank { "-" }} BP ${v.bp.ifBlank { "-" }} SpO2 ${v.spo2.ifBlank { "-" }}", Tx, 12, FontWeight.Bold)
+                            if (v.note.isNotBlank()) T(v.note, Mu, 11)
+                        }
+                        Box(Modifier.clickable { vm.removeVital(h, v.id); h = h.copy(vitals = h.vitals.filter { it.id != v.id }) }.padding(8.dp)) { T("✕", Mu, 13) }
+                    }
+                }
+                var showVital by remember { mutableStateOf(false) }
+                Spacer(Modifier.height(6.dp))
+                Ghost("＋ Add vitals", Modifier.fillMaxWidth()) { showVital = true }
+                if (showVital) {
+                    var temp by remember { mutableStateOf("") }; var hr by remember { mutableStateOf("") }; var rr by remember { mutableStateOf("") }
+                    var bp by remember { mutableStateOf("") }; var spo2 by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }
+                    Sheet("Add vitals/obs", "Record a timestamped observation.", { showVital = false }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(temp, { temp = it }, "Temp", Modifier.weight(1f)); Field(hr, { hr = it }, "HR", Modifier.weight(1f)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(rr, { rr = it }, "RR", Modifier.weight(1f)); Field(bp, { bp = it }, "BP", Modifier.weight(1f)); Field(spo2, { spo2 = it }, "SpO2", Modifier.weight(1f)) }
+                        Field(note, { note = it }, "Note (optional)", Modifier.fillMaxWidth(), single = false, min = 2)
+                        Btn("Save vitals", Modifier.fillMaxWidth(), enabled = listOf(temp,hr,rr,bp,spo2,note).any { it.isNotBlank() }) {
+                            val v = VitalEntry(temp = temp.trim(), hr = hr.trim(), rr = rr.trim(), bp = bp.trim(), spo2 = spo2.trim(), note = note.trim())
+                            vm.addVital(h, v); h = h.copy(vitals = (h.vitals + v).sortedByDescending { it.at }); showVital = false
+                        }
+                        Ghost("Cancel", Modifier.fillMaxWidth()) { showVital = false }
                     }
                 }
             }
@@ -361,10 +410,47 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
                     Field(nt, { nt = it }, "Add task for next shift", Modifier.weight(1f))
                     TextButton({ if (nt.isNotBlank()) { h = h.copy(tasks = h.tasks + Task(text = nt.trim(), from = h.shift)); nt = "" } }) { Text("Add") }
                 }
-                if (h.bed.isNotBlank()) TextButton({
-                    val c = vm.carryForward(h); val added = c.tasks.size - h.tasks.size; h = c
-                    msg = if (added > 0) "Carried $added open task(s) from the previous handover" else "No unfinished tasks to carry forward"
-                }) { Text("Carry forward unfinished tasks") }
+                if (h.bed.isNotBlank() || h.ward.isNotBlank()) {
+                    var showCarry by remember { mutableStateOf(false) }
+                    var showTpl by remember { mutableStateOf(false) }
+                    val templates by vm.templates.collectAsState()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton({ showCarry = true }) { Text("Carry forward from previous") }
+                        TextButton({ showTpl = true }) { Text("Apply template") }
+                    }
+                    if (showCarry) Sheet("Carry forward", "Pick a previous handover to carry SBAR/tasks/scores/vitals into this draft.", { showCarry = false }) {
+                        val cands = vm.carryForwardCandidates(h).take(12)
+                        if (cands.isEmpty()) T("No previous handovers found for this ward.", Mu, 13)
+                        cands.forEach { src ->
+                            Panel(click = {
+                                val before = h.tasks.size
+                                h = vm.carryFrom(src, h)
+                                val added = (h.tasks.size - before).coerceAtLeast(0)
+                                msg = "Carried forward from ${src.shift.label} bed ${src.bed}" + if (added > 0) " (+$added task${if (added==1) "" else "s"})" else ""
+                                showCarry = false
+                            }) {
+                                T("Bed ${src.bed} · ${src.patient.ifBlank { "Unnamed" }} · ${src.shift.label} ${src.date}", Tx, 14, FontWeight.Bold)
+                                T("${src.tasks.count { !it.done }} open tasks · ${src.scores.size} scores · ${src.vitals.size} vitals · ${src.effectiveAcuity.name.lowercase()}", Mu, 12)
+                            }
+                        }
+                    }
+                    if (showTpl) Sheet("Apply checklist template", "Add template tasks for the receiving shift. Existing tasks are kept.", { showTpl = false }) {
+                        val matching = templates.filter { it.wardId.isBlank() || it.wardId == h.ward }
+                        if (matching.isEmpty()) T("No templates yet. Create one in Settings > Checklist templates.", Mu, 13)
+                        matching.forEach { t ->
+                            Panel(click = {
+                                val before = h.tasks.size
+                                h = vm.applyTemplate(h, t.id)
+                                val added = (h.tasks.size - before).coerceAtLeast(0)
+                                msg = if (added > 0) "Applied ${t.name} (+$added task${if (added==1) "" else "s"})" else "Template has no new tasks"
+                                showTpl = false
+                            }) {
+                                T(t.name, Tx, 14, FontWeight.Bold)
+                                T("${if (t.wardId.isBlank()) "All wards" else vm.wardLabel(t.wardId)} · ${t.role.ifBlank { "Any role" }} · ${t.tasks.size} task(s)", Mu, 12)
+                            }
+                        }
+                    }
+                }
             }
             val preview = if (fullText) h.copy(sbar = normalizeSbarForSave(h.sbar)) else normalized()
             LinearProgressIndicator({ preview.score / 8f }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)), CA, S3)

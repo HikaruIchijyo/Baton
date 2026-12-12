@@ -47,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             when {
                 !vm.ready -> Box(Modifier.fillMaxSize(), Alignment.Center) { BatonLogo(84.dp) }
+                vm.appLockEnabled && !vm.appUnlocked -> LockScreen(vm)
                 needProfile || showProfile -> ProfileScreen(vm, needProfile) { showProfile = false }
                 share -> ShareScreen(vm) { share = false }
                 edit != null -> EditorScreen(vm, edit!!, { edit = null }, { edit = null; share = true })
@@ -68,6 +69,22 @@ import androidx.compose.runtime.rememberCoroutineScope
                 }
             }
         }
+    }
+}
+
+@Composable private fun LockScreen(vm: QipVm) {
+    var pin by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        BatonLogo(72.dp)
+        Spacer(Modifier.height(20.dp))
+        T("Baton locked", Tx, 28, FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        T("Enter your local PIN to unlock this device's Baton data.", Mu, 14)
+        Spacer(Modifier.height(18.dp))
+        Field(pin, { pin = it.filter(Char::isDigit).take(8) }, "PIN", Modifier.fillMaxWidth())
+        vm.appLockError?.let { Spacer(Modifier.height(8.dp)); T(it, CS, 13) }
+        Spacer(Modifier.height(14.dp))
+        Btn("Unlock", Modifier.fillMaxWidth(), enabled = pin.length >= 4) { vm.unlockApp(pin); if (!vm.appUnlocked) pin = "" }
     }
 }
 
@@ -226,7 +243,7 @@ import androidx.compose.runtime.rememberCoroutineScope
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf(0) }
-    val sections = listOf("Profile", "Wards", "Backup", "About")
+    val sections = listOf("Profile", "Wards", "Backup", "QIP cycle", "Templates", "App lock", "About")
     val roles = listOf("Doctor", "Resident", "Intern", "Nurse", "Charge nurse", "Other")
     var name by remember(vm.profile.name) { mutableStateOf(vm.profile.name) }
     var role by remember(vm.profile.role) { mutableStateOf(if (vm.profile.role in roles) vm.profile.role else if (vm.profile.role.isBlank()) "Doctor" else "Other") }
@@ -244,6 +261,17 @@ import androidx.compose.runtime.rememberCoroutineScope
     var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var confirmRestore by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val cycles by vm.cycles.collectAsState()
+    val templates by vm.templates.collectAsState()
+    var cycleTitle by remember { mutableStateOf("") }
+    var cycleStart by remember { mutableStateOf(vm.date.minusDays(29).toString()) }
+    var cycleEnd by remember { mutableStateOf(vm.date.toString()) }
+    var cyclePrepared by remember(vm.profile.name) { mutableStateOf(vm.profile.name) }
+    var cycleMembers by remember { mutableStateOf("") }
+    var cycleHead by remember { mutableStateOf("") }
+    var cycleSupervisor by remember { mutableStateOf("") }
+    var tplName by remember { mutableStateOf("") }
+    var tplTasks by remember { mutableStateOf("") }
 
     val createBackup = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
@@ -262,12 +290,20 @@ import androidx.compose.runtime.rememberCoroutineScope
         }
     }
     val pickRestore = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { pendingRestoreUri = uri; confirmRestore = true }
+        if (uri != null) {
+            pendingRestoreUri = uri
+            confirmRestore = true
+            msg = "Backup file selected. Enter password, preview, then confirm restore."
+        }
     }
     val pickAuto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            val p = pass.takeIf { it.length >= 6 && it == pass2 } ?: run { msg = "Set and confirm a password first, then choose an auto-backup file"; return@rememberLauncherForActivityResult }
-            vm.setBackupPassword(p)
+            val p = when {
+                pass.length >= 6 && pass == pass2 -> pass.also { vm.setBackupPassword(it) }
+                vm.backupHasPass -> null
+                else -> run { msg = "Set and confirm a password first, or use an already saved password."; return@rememberLauncherForActivityResult }
+            }
+            if (p != null) vm.setBackupPassword(p)
             vm.setBackupLocation(uri, persist = true)
             vm.setAutoBackup(true)
             msg = if (vm.backupAuto) "Auto backup enabled" else "Could not enable auto backup"
@@ -300,14 +336,29 @@ import androidx.compose.runtime.rememberCoroutineScope
     }
     if (confirmRestore && pendingRestoreUri != null) Sheet("Restore backup?", "This replaces current wards, profile, handovers, scores, tasks and audit log on this device with the backup file contents.", { confirmRestore = false; pendingRestoreUri = null }) {
         T("Encrypted backup only. Existing data will be replaced.", CS, 13)
+        val uri = pendingRestoreUri
         Field(restorePass, { restorePass = it }, "Backup password", Modifier.fillMaxWidth())
-        Btn(if (busy) "Restoring..." else "Restore from file", Modifier.fillMaxWidth(), enabled = !busy && restorePass.length >= 6) {
-            busy = true
-            val uri = pendingRestoreUri
-            scope.launch {
-                msg = if (uri == null) "No file selected" else vm.restoreBackupFromUri(uri, restorePass)
-                busy = false
-                if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) { restorePass = ""; confirmRestore = false; pendingRestoreUri = null }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Ghost("Preview", Modifier.weight(1f)) {
+                if (uri == null || restorePass.length < 6) { msg = "Enter backup password to preview." }
+                else {
+                    busy = true
+                    scope.launch {
+                        msg = runCatching {
+                            val p = vm.previewBackup(uri, restorePass)
+                            "Backup preview: ${p.createdAt}, v${p.appVersion}, ${p.wards} wards, ${p.handovers} handovers, ${p.logs} logs, ${p.cycles} cycles, ${p.templates} templates"
+                        }.getOrElse { "Preview failed: ${it.message ?: "wrong password or corrupted backup"}" }
+                        busy = false
+                    }
+                }
+            }
+            Btn(if (busy) "Restoring..." else "Restore", Modifier.weight(1f), enabled = !busy && restorePass.length >= 6) {
+                busy = true
+                scope.launch {
+                    msg = if (uri == null) "No file selected" else vm.restoreBackupFromUri(uri, restorePass)
+                    busy = false
+                    if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) { restorePass = ""; confirmRestore = false; pendingRestoreUri = null }
+                }
             }
         }
         Ghost("Cancel", Modifier.fillMaxWidth()) { confirmRestore = false; pendingRestoreUri = null }
@@ -379,8 +430,16 @@ import androidx.compose.runtime.rememberCoroutineScope
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Btn(if (busy) "Working..." else "Backup now", Modifier.weight(1f), enabled = !busy && passReady) {
                                 if (pass.length >= 6 && pass == pass2) vm.setBackupPassword(pass)
-                                val name = "baton-backup-${java.time.LocalDate.now()}.batonbak"
-                                createBackup.launch(name)
+                                val existing = vm.backupUri?.let { android.net.Uri.parse(it) }
+                                val canUseExisting = existing != null && vm.backupLocationAccessible()
+                                if (canUseExisting) {
+                                    busy = true
+                                    scope.launch { msg = vm.backupNow(existing, null); busy = false }
+                                } else {
+                                    if (existing != null && !canUseExisting) msg = "Backup file permission lost. Reselect file."
+                                    val name = "baton-backup-${java.time.LocalDate.now()}.batonbak"
+                                    createBackup.launch(name)
+                                }
                             }
                             Ghost("Restore from file", Modifier.weight(1f)) { if (!busy) pickRestore.launch(arrayOf("*/*")) }
                         }
@@ -391,7 +450,12 @@ import androidx.compose.runtime.rememberCoroutineScope
                         T("When enabled, Baton saves an encrypted backup to the selected file after changes (debounced). Requires a saved password on this device.", Mu, 12)
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) { T(if (vm.backupAuto) "Auto backup is ON" else "Auto backup is OFF", if (vm.backupAuto) CA else Mu, 13, FontWeight.Bold); T(vm.backupUri?.let { "File selected" } ?: "No backup file selected", Mu, 11) }
+                            Column(Modifier.weight(1f)) {
+                                T(if (vm.backupAuto) "Auto backup is ON" else "Auto backup is OFF", if (vm.backupAuto) CA else Mu, 13, FontWeight.Bold)
+                                val label = vm.backupUri?.let { vm.backupLocationLabel() } ?: "No backup file selected"
+                                val ok = vm.backupUri == null || vm.backupLocationAccessible()
+                                T(label + if (!ok) " · permission lost, reselect file" else "", if (ok) Mu else CS, 11)
+                            }
                             Switch(vm.backupAuto, {
                                 if (it) {
                                     when {
@@ -424,17 +488,102 @@ import androidx.compose.runtime.rememberCoroutineScope
                         if (vm.backupHasPass) { Spacer(Modifier.height(8.dp)); Ghost("Forget saved password", danger = true) { vm.clearBackupPassword(); vm.setAutoBackup(false); msg = "Saved backup password removed (auto backup disabled)" } }
                     }
                 }
+                3 -> {
+                    Panel {
+                        T("QIP cycle", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Define a period (e.g. 1 month) and team details for the QIP report.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        Field(cycleTitle, { cycleTitle = it }, "Cycle title (e.g. Jan SBAR audit)", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Field(cycleStart, { cycleStart = it }, "Start YYYY-MM-DD", Modifier.weight(1f))
+                            Field(cycleEnd, { cycleEnd = it }, "End YYYY-MM-DD", Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Field(cyclePrepared, { cyclePrepared = it }, "Prepared by", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Field(cycleMembers, { cycleMembers = it }, "Participating members (comma separated)", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Field(cycleHead, { cycleHead = it }, "Head / In-charge", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Field(cycleSupervisor, { cycleSupervisor = it }, "Under supervision of", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Btn("Save cycle", Modifier.fillMaxWidth(), enabled = cycleTitle.isNotBlank()) {
+                            vm.saveCycle(QipCycle(title = cycleTitle.trim(), wardId = vm.ward?.id ?: "", startDate = cycleStart.trim(), endDate = cycleEnd.trim(), preparedBy = cyclePrepared.trim(), participants = cycleMembers.trim(), head = cycleHead.trim(), supervisor = cycleSupervisor.trim(), status = "active"))
+                            msg = "QIP cycle saved"
+                            cycleTitle = ""; cycleMembers = ""; cycleHead = ""; cycleSupervisor = ""
+                        }
+                    }
+                    cycles.forEach { c ->
+                        Panel {
+                            T(c.title, Tx, 15, FontWeight.Bold)
+                            T("${c.startDate} to ${c.endDate} · ${if (c.wardId.isBlank()) "All wards" else vm.wardLabel(c.wardId)} · ${c.status}", Mu, 12)
+                            T("Prepared by ${c.preparedBy.ifBlank { "-" }} · Members: ${c.participants.ifBlank { "-" }}", Mu, 11)
+                            val p = vm.cycleProgress(c)
+                            T("Progress: ${p["items"]} handovers over ${p["days"]} day(s) · avg ${"%.1f".format((p["avg"] as? Float) ?: 0f)}/8 · ack ${(p["ack"] as? Int) ?: 0}% · read-back ${(p["readback"] as? Int) ?: 0}%", CA, 11)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton({ vm.saveCycle(c.copy(status = if (c.status == "active") "completed" else "active")) }) { Text(if (c.status == "active") "Mark completed" else "Reopen") }
+                                TextButton({ vm.deleteCycle(c.id) }) { Text("Delete", color = CS) }
+                            }
+                        }
+                    }
+                }
+                4 -> {
+                    Panel {
+                        T("Checklist templates", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Per-ward/role handoff task templates. Apply them from the editor.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        Field(tplName, { tplName = it }, "Template name", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Field(tplTasks, { tplTasks = it }, "Tasks (one per line)", Modifier.fillMaxWidth(), single = false, min = 3)
+                        Spacer(Modifier.height(10.dp))
+                        Btn("Save template", Modifier.fillMaxWidth(), enabled = tplName.isNotBlank() && tplTasks.isNotBlank()) {
+                            val tasks = tplTasks.lines().map { it.trim() }.filter { it.isNotBlank() }
+                            vm.saveTemplate(ChecklistTemplate(name = tplName.trim(), wardId = vm.ward?.id ?: "", role = vm.profile.role, tasks = tasks))
+                            msg = "Template saved"; tplName = ""; tplTasks = ""
+                        }
+                    }
+                    templates.forEach { t ->
+                        Panel {
+                            T(t.name, Tx, 15, FontWeight.Bold)
+                            T("${if (t.wardId.isBlank()) "All wards" else vm.wardLabel(t.wardId)} · ${t.role.ifBlank { "Any role" }} · ${t.tasks.size} task(s)", Mu, 12)
+                            t.tasks.take(4).forEach { task -> T("• $task", Mu, 11) }
+                            TextButton({ vm.deleteTemplate(t.id) }) { Text("Delete", color = CS) }
+                        }
+                    }
+                }
+                5 -> {
+                    var pin by remember { mutableStateOf("") }
+                    var pin2 by remember { mutableStateOf("") }
+                    Panel {
+                        T("App lock (optional)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Locks Baton on this device with a local PIN. No biometrics/password recovery; keep the PIN safe.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        T(if (vm.appLockEnabled) "App lock is ON" else "App lock is OFF", if (vm.appLockEnabled) CA else Mu, 13, FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Field(pin, { pin = it.filter(Char::isDigit).take(8) }, "New PIN (4-8 digits)", Modifier.fillMaxWidth())
+                        Field(pin2, { pin2 = it.filter(Char::isDigit).take(8) }, "Confirm PIN", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Btn("Enable / change PIN", Modifier.weight(1f), enabled = pin.length >= 4 && pin == pin2) {
+                                msg = vm.setAppLockPin(pin); pin = ""; pin2 = ""
+                            }
+                            Ghost("Disable", Modifier.weight(1f), danger = true, enabled = vm.appLockEnabled) { vm.disableAppLock(); msg = "App lock disabled" }
+                        }
+                        if (vm.appLockEnabled) { Spacer(Modifier.height(8.dp)); Ghost("Lock now", Modifier.fillMaxWidth()) { vm.lockNow() } }
+                    }
+                }
                 else -> {
                     Panel {
                         T("About", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
                         T("Baton (QIP / SBAR). Offline, on-device. Communication/QIP aid, not a medical record.", Mu, 13)
                         Spacer(Modifier.height(8.dp))
-                        val ver = ctx.packageManager.runCatching { getPackageInfo(ctx.packageName, 0).versionName ?: "0.3.5" }.getOrDefault("0.3.5")
+                        val ver = ctx.packageManager.runCatching { getPackageInfo(ctx.packageName, 0).versionName ?: "0.4.0" }.getOrDefault("0.4.0")
                         T("Version: $ver", Mu, 12)
                     }
                     Panel {
                         T("Data & exports", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Reports and audit logs can be exported from the Report tab. Encrypted backups include wards, profile, handovers, scores, tasks and audit log.", Mu, 12)
+                        T("Reports and audit logs can be exported from the Report tab. Encrypted backups include wards, profile, handovers, scores, tasks, cycles, templates and audit log.", Mu, 12)
                     }
                 }
             }
@@ -451,8 +600,8 @@ import androidx.compose.runtime.rememberCoroutineScope
     if (addWard) AddWardSheet(vm) { addWard = false }
     if (pickWard) WardPickerSheet(vm, onDismiss = { pickWard = false }, onAdd = { pickWard = false; addWard = true })
     val w = vm.ward
-    val wardDay = day.filter { it.ward == w?.id }
-    val list = wardDay.filter { it.shift == vm.shift }.sortedWith(compareBy<Handover>({ it.bed.toIntOrNull() ?: Int.MAX_VALUE }, { it.bed }))
+    val wardDay = day.filter { it.ward == w?.id && !it.archived }
+    val list = wardDay.filter { it.shift == vm.shift }.sortedWith(compareBy<Handover>({ when(it.effectiveAcuity){Acuity.CRITICAL->0; Acuity.WATCH->1; Acuity.STABLE->2} }, { it.bed.toIntOrNull() ?: Int.MAX_VALUE }, { it.bed }))
     Column(Modifier.fillMaxSize()) {
         HomeHeader(vm, list.size, list.count { it.sev != Sev.STABLE }, onProfile, { pickWard = true }, { w?.let { open(Handover(vm.date.toString(), vm.shift, it.id, "", "")) } }, share)
         DayStrip(vm)

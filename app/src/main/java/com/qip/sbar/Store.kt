@@ -67,6 +67,10 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         .map { l -> l.map { it.toModel() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val log: StateFlow<List<LogEntry>> = dao.observeLog()
         .map { l -> l.map { LogEntry(it.ts, it.text, it.hash) } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val cycles: StateFlow<List<QipCycle>> = dao.observeCycles()
+        .map { l -> l.map { it.toModel() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val templates: StateFlow<List<ChecklistTemplate>> = dao.observeTemplates()
+        .map { l -> l.map { it.toModel() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     var backupAuto by mutableStateOf(prefs.getBoolean("backup_auto", false))
         private set
@@ -77,6 +81,12 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     var backupError by mutableStateOf<String?>(prefs.getString("backup_error", null))
         private set
     var backupHasPass by mutableStateOf(!prefs.getString("backup_pass", null).isNullOrBlank())
+        private set
+    var appLockEnabled by mutableStateOf(prefs.getBoolean("app_lock", false) && !prefs.getString("app_pin", null).isNullOrBlank())
+        private set
+    var appUnlocked by mutableStateOf(!(prefs.getBoolean("app_lock", false) && !prefs.getString("app_pin", null).isNullOrBlank()))
+        private set
+    var appLockError by mutableStateOf<String?>(null)
         private set
     private var autoBackupJob: Job? = null
     @Volatile private var restoring = false
@@ -227,6 +237,105 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         scheduleAutoBackup()
     }
 
+    fun addVital(h: Handover, v: VitalEntry) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val out = cur.copy(vitals = (cur.vitals + v).sortedByDescending { it.at }, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} vitals recorded by $me")
+        scheduleAutoBackup()
+    }
+    fun removeVital(h: Handover, id: String) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val out = cur.copy(vitals = cur.vitals.filter { it.id != id }, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} vitals entry removed by $me")
+        scheduleAutoBackup()
+    }
+
+    fun setAcuity(h: Handover, acuity: Acuity?) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val out = cur.copy(acuity = acuity, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} acuity set to ${acuity?.name ?: "auto"} by $me")
+        scheduleAutoBackup()
+    }
+    fun archive(h: Handover, archived: Boolean) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val out = cur.copy(archived = archived, archivedAt = if (archived) System.currentTimeMillis() else null, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} ${if (archived) "archived/discharged" else "restored to active"} by $me")
+        scheduleAutoBackup()
+    }
+
+    fun saveCycle(c: QipCycle) {
+        bg { dao.putCycle(c.toRow()) }
+        note("QIP cycle saved: ${c.title}")
+        scheduleAutoBackup()
+    }
+    fun deleteCycle(id: String) {
+        val c = cycles.value.firstOrNull { it.id == id }
+        bg { dao.deleteCycle(id) }
+        note("QIP cycle deleted: ${c?.title ?: id}")
+        scheduleAutoBackup()
+    }
+
+    fun saveTemplate(t: ChecklistTemplate) {
+        bg { dao.putTemplate(t.toRow()) }
+        note("Checklist template saved: ${t.name}")
+        scheduleAutoBackup()
+    }
+    fun deleteTemplate(id: String) {
+        val t = templates.value.firstOrNull { it.id == id }
+        bg { dao.deleteTemplate(id) }
+        note("Checklist template deleted: ${t?.name ?: id}")
+        scheduleAutoBackup()
+    }
+
+    fun applyTemplate(draft: Handover, templateId: String): Handover {
+        val t = templates.value.firstOrNull { it.id == templateId } ?: return draft
+        val have = draft.tasks.map { it.text.trim().lowercase() }.toSet()
+        val add = t.tasks.filter { it.isNotBlank() && it.trim().lowercase() !in have }
+            .map { Task(text = it.trim()) }
+        if (add.isEmpty()) return draft
+        note("Template applied: ${t.name} (${add.size} task(s))")
+        return draft.copy(tasks = draft.tasks + add)
+    }
+
+    fun carryForwardCandidates(draft: Handover): List<Handover> {
+        if (draft.ward.isBlank()) return emptyList()
+        return all.value.filter { it.ward == draft.ward && it.id != draft.id && !it.archived && (it.tasks.isNotEmpty() || it.sbar.s.isNotBlank() || it.scores.isNotEmpty() || it.vitals.isNotEmpty()) }
+            .sortedWith(compareByDescending<Handover> { it.date }.thenByDescending { it.shift.ordinal }.thenBy { it.bed })
+    }
+    fun carryFrom(source: Handover, draft: Handover): Handover {
+        val have = draft.tasks.map { it.text.trim().lowercase() }.toSet()
+        val add = source.tasks.filter { !it.done && it.text.trim().lowercase() !in have }
+            .map { it.copy(id = java.util.UUID.randomUUID().toString(), done = false, from = source.shift) }
+        val scores = if (draft.scores.isEmpty()) source.scores.map { it.copy(id = java.util.UUID.randomUUID().toString(), at = System.currentTimeMillis()) } else draft.scores
+        val vitals = if (draft.vitals.isEmpty()) source.vitals.take(1).map { it.copy(id = java.util.UUID.randomUUID().toString(), at = System.currentTimeMillis()) } else draft.vitals
+        val sbar = if (draft.sbar.s.isBlank() && draft.sbar.b.isBlank() && draft.sbar.a.isBlank() && draft.sbar.r.isBlank()) source.sbar else draft.sbar
+        note("Bed ${draft.bed.ifBlank { source.bed }} carried forward from ${source.shift.label} bed ${source.bed}")
+        return draft.copy(sbar = sbar, tasks = draft.tasks + add, scores = scores, vitals = vitals, acuity = draft.acuity ?: source.acuity)
+    }
+
+    fun reassignUnknownWard(fromWardId: String, toWardId: String) {
+        if (fromWardId.isBlank() || toWardId.isBlank() || fromWardId == toWardId) return
+        val targets = all.value.filter { it.ward == fromWardId }
+        if (targets.isEmpty()) return
+        bg {
+            targets.forEach { h -> dao.put(h.copy(ward = toWardId, version = h.version + 1).toRow()) }
+        }
+        note("Reassigned ${targets.size} handover(s) from unknown ward to ${wardLabel(toWardId)}")
+        scheduleAutoBackup()
+    }
+
+    fun unknownWardIds(): List<String> = all.value.map { it.ward }.distinct().filter { id -> id.isNotBlank() && wards.none { it.id == id } }
+
+    fun cycleProgress(c: QipCycle): Map<String, Any> {
+        val items = cycleItems(c)
+        val days = runCatching { java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(c.startDate), LocalDate.parse(c.endDate)).toInt() + 1 }.getOrDefault(0)
+        return mapOf("items" to items.size, "days" to days, "avg" to avgScore(items), "ack" to ackPct(items), "readback" to readBackPct(items))
+    }
+
     fun delete(h: Handover) {
         inbox.removeAll { it.id == h.id }; conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }; savePending()
         bg { dao.deleteHandover(h.id) }
@@ -308,11 +417,13 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     // ---- Backup (encrypted, default) ----
     @Serializable
     data class BackupFile(
-        val meta: Map<String, String> = mapOf("app" to "Baton", "format" to "v1"),
+        val meta: Map<String, String> = mapOf("app" to "Baton", "format" to "v2"),
         val wards: List<Ward> = emptyList(),
         val profile: Profile = Profile(),
         val handovers: List<Handover> = emptyList(),
-        val log: List<LogEntry> = emptyList()
+        val log: List<LogEntry> = emptyList(),
+        val cycles: List<QipCycle> = emptyList(),
+        val templates: List<ChecklistTemplate> = emptyList()
     )
 
     private fun deriveKey(password: String, salt: ByteArray): SecretKeySpec {
@@ -324,10 +435,13 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     fun exportBackupEncrypted(password: String): String {
         require(password.length >= 6) { "Password must be at least 6 characters" }
         val file = BackupFile(
+            meta = mapOf("app" to "Baton", "format" to "v2", "createdAt" to stamp(System.currentTimeMillis()), "appVersion" to "0.4.0"),
             wards = wards.toList(),
             profile = profile,
             handovers = all.value,
-            log = log.value
+            log = log.value,
+            cycles = cycles.value,
+            templates = templates.value
         )
         val plain = json.encodeToString(BackupFile.serializer(), file).toByteArray(Charsets.UTF_8)
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -373,10 +487,14 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             dao.clearLog()
             dao.clearWards()
             dao.clearPending()
+            dao.clearCycles()
+            dao.clearTemplates()
             file.wards.forEach { w -> dao.putWard(WardRow(w.id, w.name, w.type)) }
             dao.putProfile(ProfileRow(1, file.profile.name, file.profile.role, file.profile.shift.name))
             dao.putAll(file.handovers.map { it.toRow() })
             file.log.forEach { e -> dao.addLog(LogRow(ts = e.ts, text = e.text, hash = e.hash)) }
+            file.cycles.forEach { dao.putCycle(it.toRow()) }
+            file.templates.forEach { dao.putTemplate(it.toRow()) }
             val w = dao.wards()
             val p = dao.profile()
             withContext(Dispatchers.Main) {
@@ -407,6 +525,27 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         backupAuto = false; autoBackupJob?.cancel(); autoBackupJob = null; prefsSave()
     }
 
+    // ---- optional app lock (local PIN) ----
+    fun setAppLockPin(pin: String): String {
+        if (pin.length < 4) return "PIN must be at least 4 digits"
+        prefs.edit().putString("app_pin", pin).putBoolean("app_lock", true).apply()
+        appLockEnabled = true; appUnlocked = true; appLockError = null
+        note("App lock enabled")
+        return "App lock enabled"
+    }
+    fun disableAppLock() {
+        prefs.edit().remove("app_pin").putBoolean("app_lock", false).apply()
+        appLockEnabled = false; appUnlocked = true; appLockError = null
+        note("App lock disabled")
+    }
+    fun lockNow() { if (appLockEnabled) { appUnlocked = false; appLockError = null } }
+    fun unlockApp(pin: String): Boolean {
+        val ok = pin == prefs.getString("app_pin", null)
+        appUnlocked = ok || !appLockEnabled
+        appLockError = if (ok || !appLockEnabled) null else "Wrong PIN"
+        return ok
+    }
+
     fun setBackupLocation(uri: Uri, persist: Boolean = false) {
         if (persist) {
             runCatching {
@@ -419,9 +558,21 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         autoBackupJob?.cancel(); autoBackupJob = null
         backupUri = null; backupAuto = false; backupError = null; prefsSave()
     }
+    fun backupLocationLabel(): String {
+        val u = backupUri ?: return "No backup file selected"
+        return runCatching { Uri.parse(u).lastPathSegment?.substringAfterLast('/') ?: "Selected file" }.getOrDefault("Selected file")
+    }
+    fun backupLocationAccessible(): Boolean {
+        val u = backupUri ?: return false
+        return runCatching {
+            ctx.contentResolver.openInputStream(Uri.parse(u))?.close()
+            true
+        }.getOrDefault(false)
+    }
     fun setAutoBackup(enabled: Boolean) {
         backupAuto = enabled && backupUri != null && backupHasPass
-        backupError = null; prefsSave()
+        backupError = if (enabled && backupUri != null && !backupLocationAccessible()) "Backup file permission lost. Reselect file." else null
+        prefsSave()
         if (backupAuto) scheduleAutoBackup(immediate = true) else { autoBackupJob?.cancel(); autoBackupJob = null }
     }
 
@@ -464,6 +615,27 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             ?: error("Cannot open backup file")
     }
 
+    data class BackupPreview(val createdAt: String, wards: Int, handovers: Int, logs: Int, cycles: Int, templates: Int, appVersion: String)
+
+    suspend fun previewBackup(uri: Uri, password: String): BackupPreview = withContext(io) {
+        val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
+        val bytes = Base64.decode(text.trim(), Base64.NO_WRAP)
+        if (bytes.size < 6 + 1 + 16 + 12 + 16) error("Invalid backup file")
+        val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
+        if (header != "BATON1") error("Invalid backup format")
+        if (bytes[6].toInt() != 1) error("Unsupported backup version")
+        val salt = bytes.copyOfRange(7, 23)
+        val iv = bytes.copyOfRange(23, 35)
+        val ct = bytes.copyOfRange(35, bytes.size)
+        val key = deriveKey(password, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ct)
+        val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
+        val created = file.meta["createdAt"] ?: file.meta["exportedAt"] ?: "unknown"
+        BackupPreview(created, file.wards.size, file.handovers.size, file.log.size, file.cycles.size, file.templates.size, file.meta["appVersion"] ?: "unknown")
+    }
+
     suspend fun restoreBackupFromUri(uri: Uri, password: String): String = withContext(io) {
         runCatching {
             restoring = true
@@ -483,34 +655,105 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     // ---- export ----
     private fun stamp(ts: Long, p: String = "yyyy-MM-dd HH:mm:ss") = SimpleDateFormat(p, Locale.US).format(Date(ts))
     fun reportCsv(items: List<Handover>): String = buildString {
-        appendLine("ward,date,shift,bed,patient,severity,status,givenBy,receivedBy,readBack,sbarScore,openTasks,version,scores")
+        appendLine("ward,date,shift,bed,patient,acuity,archived,severity,status,givenBy,receivedBy,readBack,sbarScore,openTasks,version,scores,vitals")
         fun q(s: String?) = "\"" + (s ?: "").replace("\"", "\"\"") + "\""
         items.sortedWith(compareBy<Handover>({ it.date }, { it.ward }, { it.shift.ordinal }, { it.bed })).forEach { h ->
             val sc = h.scores.joinToString(" | ") { "${it.label}=${it.value}${if (it.detail.isNotBlank()) " (${it.detail})" else ""}" }
-            appendLine(listOf(q(h.ward), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), h.openTasks.toString(), h.version.toString(), q(sc)).joinToString(","))
+            val vt = h.vitals.joinToString(" | ") { v -> "${stamp(v.at)} T=${v.temp} HR=${v.hr} RR=${v.rr} BP=${v.bp} SpO2=${v.spo2}${if (v.note.isNotBlank()) " (${v.note})" else ""}" }
+            appendLine(listOf(q(wardLabel(h.ward)), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.effectiveAcuity.name), h.archived.toString(), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), h.openTasks.toString(), h.version.toString(), q(sc), q(vt)).joinToString(","))
         }
     }
     fun logCsv(): String = buildString {
         appendLine("time,text,hash")
         log.value.forEach { e -> appendLine("\"${stamp(e.ts)}\",\"${e.text.replace("\"", "\"\"")}\",\"${e.hash}\"") }
     }
-    fun reportText(items: List<Handover>, label: String): String = buildString {
+
+    fun cycleItems(c: QipCycle): List<Handover> {
+        val start = runCatching { LocalDate.parse(c.startDate) }.getOrNull() ?: LocalDate.MIN
+        val end = runCatching { LocalDate.parse(c.endDate) }.getOrNull() ?: LocalDate.MAX
+        return all.value.filter { h ->
+            val d = runCatching { LocalDate.parse(h.date) }.getOrNull() ?: return@filter false
+            !d.isBefore(start) && !d.isAfter(end) && (c.wardId.isBlank() || h.ward == c.wardId)
+        }
+    }
+    private fun avgScore(items: List<Handover>) = if (items.isEmpty()) 0f else items.sumOf { it.score } / items.size.toFloat()
+    private fun ackPct(items: List<Handover>): Int { val given = items.count { it.status != Status.DRAFT }.coerceAtLeast(1); val rcv = items.count { it.status == Status.RECEIVED }; return 100 * rcv / given }
+    private fun readBackPct(items: List<Handover>): Int { val rcv = items.filter { it.status == Status.RECEIVED }; return 100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1) }
+
+    fun reportText(items: List<Handover>, label: String, cycle: QipCycle? = null): String = buildString {
         val n = items.size.coerceAtLeast(1)
         fun avg(f: (Handover) -> Int) = items.sumOf { f(it) } / n.toFloat()
         appendLine("Baton QIP-SBAR report · $label")
-        appendLine("Generated: ${stamp(System.currentTimeMillis(), "yyyy-MM-dd HH:mm")} by $meLabel"); appendLine()
-        appendLine("Handovers: ${items.size}")
+        appendLine("Generated: ${stamp(System.currentTimeMillis(), "yyyy-MM-dd HH:mm")} by $meLabel")
+        if (cycle != null) {
+            appendLine("Cycle: ${cycle.title}")
+            appendLine("Period: ${cycle.startDate} to ${cycle.endDate} (${cycle.status})")
+            appendLine("Ward scope: ${if (cycle.wardId.isBlank()) "All wards" else wardLabel(cycle.wardId)}")
+            appendLine("Prepared by: ${cycle.preparedBy.ifBlank { meLabel }}")
+            appendLine("Participating members: ${cycle.participants.ifBlank { "-" }}")
+            appendLine("Head/In-charge: ${cycle.head.ifBlank { "-" }}")
+            appendLine("Under supervision of: ${cycle.supervisor.ifBlank { "-" }}")
+        }
+        appendLine()
+        appendLine("Handovers: ${items.size} (active ${items.count { !it.archived }}, archived/discharged ${items.count { it.archived }})")
         val withScores = items.count { it.scores.isNotEmpty() }
+        val withVitals = items.count { it.vitals.isNotEmpty() }
         appendLine("With clinical scores: $withScores")
+        appendLine("With vitals/obs entries: $withVitals")
         appendLine("Avg completeness: %.1f / 8".format(items.sumOf { it.score } / n.toFloat()))
         appendLine("  Situation: %.2f/2".format(avg { sec(it.sbar.s) })); appendLine("  Background: %.2f/2".format(avg { sec(it.sbar.b) }))
         appendLine("  Assessment: %.2f/2".format(avg { sec(it.sbar.a) })); appendLine("  Recommendation: %.2f/2".format(avg { sec(it.sbar.r, true) }))
         val given = items.count { it.status != Status.DRAFT }.coerceAtLeast(1); val rcv = items.filter { it.status == Status.RECEIVED }
         appendLine("Acknowledged: ${rcv.size}/$given (${100 * rcv.size / given}%)")
         appendLine("Read-back: ${rcv.count { it.readBack }}/${rcv.size.coerceAtLeast(1)} (${100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1)}%)"); appendLine()
+
+        if (cycle != null) {
+            val start = runCatching { LocalDate.parse(cycle.startDate) }.getOrNull()
+            val end = runCatching { LocalDate.parse(cycle.endDate) }.getOrNull()
+            if (start != null && end != null) {
+                val days = java.time.temporal.ChronoUnit.DAYS.between(start, end).toInt().coerceAtLeast(0)
+                val baseEnd = start.plusDays((days / 2).toLong())
+                val baseline = items.filter { (runCatching { LocalDate.parse(it.date) }.getOrNull() ?: end).let { d -> !d.isAfter(baseEnd) } }
+                val endline = items.filter { (runCatching { LocalDate.parse(it.date) }.getOrNull() ?: start).let { d -> d.isAfter(baseEnd) } }
+                appendLine("Baseline vs endline")
+                appendLine("  Baseline (${start} to $baseEnd): ${baseline.size} handovers, avg %.1f/8, ack ${ackPct(baseline)}%, read-back ${readBackPct(baseline)}%".format(avgScore(baseline)))
+                appendLine("  Endline (${baseEnd.plusDays(1)} to $end): ${endline.size} handovers, avg %.1f/8, ack ${ackPct(endline)}%, read-back ${readBackPct(endline)}%".format(avgScore(endline)))
+                val delta = avgScore(endline) - avgScore(baseline)
+                appendLine("  Change in avg completeness: ${if (delta >= 0) "+" else ""}%.2f".format(delta))
+                appendLine()
+            }
+        }
+
         Shift.values().forEach { s -> val l = items.filter { it.shift == s }; if (l.isNotEmpty()) appendLine("${s.label}: %.1f/8 over ${l.size} handovers".format(l.sumOf { it.score } / l.size.toFloat())) }
-        appendLine(); appendLine("Audit log:")
-        log.value.forEach { e -> appendLine("[${stamp(e.ts)}] ${e.text} #${e.hash}") }
+        appendLine()
+        val weakest = listOf("Situation" to avg { sec(it.sbar.s) }, "Background" to avg { sec(it.sbar.b) }, "Assessment" to avg { sec(it.sbar.a) }, "Recommendation" to avg { sec(it.sbar.r, true) }).minByOrNull { it.second }?.first ?: "Situation"
+        appendLine("Weakest section: $weakest")
+        appendLine("Suggested actions:")
+        val acts = (cycle?.actions?.lines()?.filter { it.isNotBlank() } ?: emptyList()).ifEmpty {
+            listOf("Standardize $weakest prompts during handover.", "Use read-back confirmation for unstable/watch patients.", "Review missed tasks and incomplete SBAR fields weekly.")
+        }
+        acts.forEach { appendLine("- $it") }
+        if (cycle != null && cycle.notes.isNotBlank()) { appendLine(); appendLine("Notes: ${cycle.notes}") }
+        appendLine(); appendLine("Audit appendix (recent):")
+        log.value.takeLast(60).forEach { e -> appendLine("[${stamp(e.ts)}] ${e.text} #${e.hash}") }
+    }
+
+    fun handoverSheetText(items: List<Handover>, label: String): String = buildString {
+        appendLine("Baton handover sheet · $label")
+        appendLine("Generated: ${stamp(System.currentTimeMillis(), "yyyy-MM-dd HH:mm")} by $meLabel")
+        appendLine()
+        items.sortedWith(compareBy<Handover>({ it.ward }, { it.bed.toIntOrNull() ?: Int.MAX_VALUE }, { it.bed }, { it.shift.ordinal })).forEach { h ->
+            appendLine("=== Bed ${h.bed} · ${h.patient.ifBlank { "Unnamed" }} · ${wardLabel(h.ward)} · ${h.shift.label} ===")
+            appendLine("Status: ${h.status.name.lowercase()} | Acuity: ${h.effectiveAcuity.name} | Triage: ${h.triage ?: "-"} | Archived: ${if (h.archived) "yes" else "no"}")
+            appendLine("S: ${h.sbar.s.ifBlank { "-" }}")
+            appendLine("B: ${h.sbar.b.ifBlank { "-" }}")
+            appendLine("A: ${h.sbar.a.ifBlank { "-" }}")
+            appendLine("R: ${h.sbar.r.ifBlank { "-" }}")
+            if (h.tasks.isNotEmpty()) appendLine("Tasks: " + h.tasks.joinToString("; ") { (if (it.done) "[x] " else "[ ] ") + it.text })
+            if (h.scores.isNotEmpty()) appendLine("Scores: " + h.scores.joinToString("; ") { "${it.label}=${it.value}${if (it.detail.isNotBlank()) " (${it.detail})" else ""}" })
+            if (h.vitals.isNotEmpty()) appendLine("Vitals: " + h.vitals.joinToString("; ") { v -> "${stamp(v.at)} T ${v.temp} HR ${v.hr} RR ${v.rr} BP ${v.bp} SpO2 ${v.spo2}${if (v.note.isNotBlank()) " (${v.note})" else ""}" })
+            appendLine()
+        }
     }
 }
 

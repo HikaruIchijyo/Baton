@@ -15,6 +15,20 @@ import java.util.UUID
 @Serializable data class Task(val id: String = UUID.randomUUID().toString(), val text: String, val done: Boolean = false, val from: Shift? = null)
 @Serializable data class Sbar(val s: String = "", val b: String = "", val a: String = "", val r: String = "")
 
+/** Timestamped vitals/observation entry. */
+@Serializable data class VitalEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val temp: String = "",
+    val hr: String = "",
+    val rr: String = "",
+    val bp: String = "",
+    val spo2: String = "",
+    val note: String = "",
+    val at: Long = System.currentTimeMillis()
+)
+
+@Serializable enum class Acuity { STABLE, WATCH, CRITICAL }
+
 /** Clinical scoring (e.g. NEWS2/MEWS/GCS/Pain) recorded per handover. */
 @Serializable data class ScoreEntry(
     val id: String = UUID.randomUUID().toString(),
@@ -30,14 +44,47 @@ import java.util.UUID
 
 @Serializable data class LogEntry(val ts: Long, val text: String, val hash: String)
 
+/** QIP improvement cycle for report period selection and team metadata. */
+@Serializable data class QipCycle(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "QIP cycle",
+    val wardId: String = "", // empty = all wards
+    val startDate: String = LocalDate.now().toString(),
+    val endDate: String = LocalDate.now().plusDays(29).toString(),
+    val status: String = "active", // active|completed
+    val preparedBy: String = "",
+    val participants: String = "",
+    val head: String = "",
+    val supervisor: String = "",
+    val notes: String = "",
+    val actions: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** Per-ward/role shift checklist template. */
+@Serializable data class ChecklistTemplate(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val wardType: String = "Any", // Any/ER/IPD/ICU/OR/Other
+    val role: String = "Any",
+    val items: List<String> = emptyList()
+)
+
 /** One patient, one shift, one day. id = ward|date|shift|bed. `date` is the date the shift STARTED (Night 20:00-08:00 belongs to the evening it began). */
 @Serializable data class Handover(
     val date: String, val shift: Shift, val ward: String, val bed: String, val patient: String,
     val sev: Sev = Sev.STABLE, val sbar: Sbar = Sbar(), val tasks: List<Task> = emptyList(),
     val scores: List<ScoreEntry> = emptyList(),
+    val vitals: List<VitalEntry> = emptyList(),
+    val acuity: Acuity? = null,
+    val archived: Boolean = false,
+    val archivedAt: Long? = null,
     val givenBy: String? = null, val givenAt: Long? = null, val receivedBy: String? = null,
     val readBack: Boolean = false, val version: Int = 1, val status: Status = Status.DRAFT, val triage: Int? = null
-) { val id: String get() = "$ward|$date|${shift.name}|$bed" }
+) {
+    val id: String get() = "$ward|$date|${shift.name}|$bed"
+    val effectiveAcuity get() = acuity ?: when (sev) { Sev.UNSTABLE -> Acuity.CRITICAL; Sev.WATCH -> Acuity.WATCH; Sev.STABLE -> Acuity.STABLE }
+}
 
 object Shifts {
     fun current(t: LocalDateTime = LocalDateTime.now()): Shift = when (t.hour) { in 8..13 -> Shift.DAY; in 14..19 -> Shift.EVENING; else -> Shift.NIGHT }

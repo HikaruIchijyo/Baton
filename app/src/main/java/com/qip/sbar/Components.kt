@@ -55,10 +55,14 @@ fun Sev.col() = when (this) { Sev.UNSTABLE -> CS; Sev.WATCH -> CB; Sev.STABLE ->
 fun Sev.title() = name.lowercase().replaceFirstChar { it.uppercase() }
 fun fmt(ts: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
 fun fmtFull(ts: Long): String = SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(ts))
-fun statusLine(h: Handover): String = when (h.status) {
-    Status.DRAFT -> "Draft · not given yet"
-    Status.GIVEN -> "Given${h.givenBy?.let { " by $it" } ?: ""}${h.givenAt?.let { " · ${fmt(it)}" } ?: ""}"
-    Status.RECEIVED -> "Received by ${h.receivedBy ?: "—"}${if (h.readBack) " · read-back ✓" else ""}"
+fun statusLine(h: Handover): String {
+    val base = when (h.status) {
+        Status.DRAFT -> "Draft · not given yet"
+        Status.GIVEN -> "Given${h.givenBy?.let { " by $it" } ?: ""}${h.givenAt?.let { " · ${fmt(it)}" } ?: ""}"
+        Status.RECEIVED -> "Received by ${h.receivedBy ?: "—"}${if (h.readBack) " · read-back ✓" else ""}"
+    }
+    val acu = if (h.acuity != null) " · ${h.effectiveAcuity.name.lowercase().replaceFirstChar { it.uppercase() }}" else ""
+    return base + acu
 }
 
 fun shareTextFile(ctx: Context, name: String, mime: String, content: String) {

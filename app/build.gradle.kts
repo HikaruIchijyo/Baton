@@ -12,8 +12,8 @@ android {
         applicationId = "com.qip.sbar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.3.6"
+        versionCode = 20
+        versionName = "0.4.0"
     }
     buildTypes {
         debug {

@@ -19,13 +19,13 @@ import androidx.compose.ui.unit.dp
 @Composable fun TasksScreen(vm: QipVm) {
     val day by vm.day.collectAsState()
     var scope by remember { mutableStateOf(0) }
-    val rows = day.filter { it.ward == vm.ward?.id && (scope == 1 || it.shift == vm.shift) }
+    val rows = day.filter { it.ward == vm.ward?.id && !it.archived && (scope == 1 || it.shift == vm.shift) }
         .flatMap { h -> h.tasks.map { h to it } }
         .sortedWith(compareBy<Pair<Handover, Task>>({ it.second.done }, { it.first.shift.ordinal }, { it.first.bed }))
     Column(Modifier.fillMaxSize()) {
         Head("Handoff tasks for next shift", "Tasks") { Chip("${rows.count { !it.second.done }} open", CA) }
         Seg(listOf("This shift", "Whole day"), scope) { scope = it }
-        T("Mark done when completed by the receiving shift. Tap again to undo.", Mu, 12, mod = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+        T("Mark done when completed by the receiving shift. Tap again to undo. Archived handovers are hidden.", Mu, 12, mod = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         if (rows.isEmpty()) Empty("No tasks", "Add handoff tasks in the Recommendation step of a handover.")
         else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rows, key = { it.second.id }) { (h, t) ->
@@ -101,6 +101,24 @@ import androidx.compose.ui.unit.dp
                 Row { TextButton({ vm.resolve(pair, pair.first) }) { Text("Keep mine") }; TextButton({ vm.resolve(pair, pair.second) }) { Text("Take theirs") } }
             }
         }
+        val unknown = vm.unknownWardIds()
+        if (unknown.isNotEmpty()) item {
+            val all by vm.all.collectAsState()
+            Panel {
+                T("Unknown ward handovers", CB, 15, FontWeight.Bold)
+                T("These handovers belong to wards removed from this device. Reassign them to keep them visible in ward filters.", Mu, 12)
+                Spacer(Modifier.height(8.dp))
+                unknown.forEach { wid ->
+                    val count = all.count { it.ward == wid }
+                    T("Unknown: $wid · $count handover(s)", Mu, 12)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        vm.wards.take(3).forEach { w ->
+                            TextButton({ vm.reassignUnknownWard(wid, w.id) }) { Text("Move to ${w.name}") }
+                        }
+                    }
+                }
+            }
+        }
         item {
             Panel {
                 Cap("Receive"); Spacer(Modifier.height(8.dp))
@@ -137,12 +155,25 @@ import androidx.compose.ui.unit.dp
 
 // ---------- Report + Log ----------
 @Composable fun ReportScreen(vm: QipVm) {
-    val all by vm.all.collectAsState(); val log by vm.log.collectAsState()
+    val all by vm.all.collectAsState(); val log by vm.log.collectAsState(); val cycles by vm.cycles.collectAsState()
     var t by remember { mutableStateOf(0) }; var period by remember { mutableStateOf(0) }
+    var customStart by remember { mutableStateOf(vm.date.minusDays(29).toString()) }
+    var customEnd by remember { mutableStateOf(vm.date.toString()) }
+    var selectedCycleId by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     val today = vm.date.toString(); val weekAgo = vm.date.minusDays(6).toString()
-    val label = listOf("Selected day", "Last 7 days", "All time")[period]
-    val shown = all.filter { when (period) { 0 -> it.date == today; 1 -> it.date in weekAgo..today; else -> true } }
+    val cycle = cycles.firstOrNull { it.id == selectedCycleId } ?: cycles.firstOrNull { it.status == "active" }
+    val label = when (period) { 0 -> "Selected day"; 1 -> "Last 7 days"; 2 -> "Last 30 days"; 3 -> "Custom period"; 4 -> "Cycle: ${cycle?.title ?: "none"}"; else -> "All time" }
+    val shown = all.filter {
+        when (period) {
+            0 -> it.date == today
+            1 -> it.date in weekAgo..today
+            2 -> it.date >= vm.date.minusDays(29).toString() && it.date <= today
+            3 -> it.date >= customStart && it.date <= customEnd
+            4 -> cycle?.let { c -> vm.cycleItems(c).any { h -> h.id == it.id } } ?: false
+            else -> true
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Head("QIP · full history on this device", "Report")
@@ -163,7 +194,22 @@ import androidx.compose.ui.unit.dp
                 }
             }
         } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
-            Seg(listOf("Day", "7 days", "All"), period, Modifier.padding(16.dp, 0.dp)) { period = it }
+            Seg(listOf("Day", "7d", "30d", "Custom", "Cycle", "All"), period, Modifier.padding(16.dp, 0.dp)) { period = it }
+            if (period == 3) Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field(customStart, { customStart = it }, "Start YYYY-MM-DD", Modifier.weight(1f))
+                Field(customEnd, { customEnd = it }, "End YYYY-MM-DD", Modifier.weight(1f))
+            }
+            if (period == 4) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (cycles.isEmpty()) T("No QIP cycles yet. Add one in Settings > QIP cycle.", Mu, 12)
+                    cycles.forEach { c ->
+                        Panel(click = { selectedCycleId = c.id }) {
+                            T((if (cycle?.id == c.id) "✓ " else "") + c.title, if (cycle?.id == c.id) Pr else Tx, 14, FontWeight.Bold)
+                            T("${c.startDate} to ${c.endDate} · ${c.status} · ${if (c.wardId.isBlank()) "All wards" else vm.wardLabel(c.wardId)}", Mu, 12)
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             if (shown.isEmpty()) Empty("No data for $label", "Handovers you create and receive appear here.")
             else Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -188,6 +234,14 @@ import androidx.compose.ui.unit.dp
                     Stat("${100 * rcv.count { it.readBack } / rcv.size.coerceAtLeast(1)}%", "Read-back", Pr, Modifier.weight(1f))
                     Stat("$n", "Handovers", Tx, Modifier.weight(1f))
                 }
+                if (cycle != null && period == 4) Panel {
+                    Cap("Cycle progress"); Spacer(Modifier.height(6.dp))
+                    T("Prepared by: ${cycle.preparedBy.ifBlank { "-" }}", Mu, 12)
+                    T("Participating members: ${cycle.participants.ifBlank { "-" }}", Mu, 12)
+                    T("Head/In-charge: ${cycle.head.ifBlank { "-" }}", Mu, 12)
+                    T("Under supervision of: ${cycle.supervisor.ifBlank { "-" }}", Mu, 12)
+                    T("Period: ${cycle.startDate} to ${cycle.endDate}", Mu, 12)
+                }
                 Panel {
                     Cap("By shift"); Spacer(Modifier.height(6.dp))
                     Shift.values().forEach { s -> val l = shown.filter { it.shift == s }; if (l.isNotEmpty()) T("${s.label}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
@@ -202,7 +256,12 @@ import androidx.compose.ui.unit.dp
                     Cap("Export"); Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Ghost("Report CSV", Modifier.weight(1f)) { shareTextFile(ctx, "baton-qip-report.csv", "text/csv", vm.reportCsv(shown)) }
-                        Ghost("Report text", Modifier.weight(1f)) { shareTextFile(ctx, "baton-qip-report.txt", "text/plain", vm.reportText(shown, label)) }
+                        Ghost("Report text", Modifier.weight(1f)) { shareTextFile(ctx, "baton-qip-report.txt", "text/plain", vm.reportText(shown, label, if (period == 4) cycle else null)) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Ghost("Handover sheet", Modifier.weight(1f)) { shareTextFile(ctx, "baton-handover-sheet.txt", "text/plain", vm.handoverSheetText(shown, label)) }
+                        Ghost("Audit log CSV", Modifier.weight(1f)) { shareTextFile(ctx, "baton-audit-log.csv", "text/csv", vm.logCsv()) }
                     }
                 }
                 T("Baton is a communication/QIP aid, not a medical record. Data stays on this device.", Mu, 11)

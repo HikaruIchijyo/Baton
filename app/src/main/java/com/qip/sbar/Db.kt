@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 data class HandoverRow(
     @PrimaryKey val id: String, val date: String, val shift: String, val ward: String, val bed: String, val patient: String,
     val sev: String, val s: String, val b: String, val a: String, val r: String, val tasks: String, val scores: String = "[]",
+    val vitals: String = "[]", val acuity: String? = null, val archived: Int = 0, val archivedAt: Long? = null,
     val givenBy: String?, val givenAt: Long?, val receivedBy: String?, val readBack: Boolean,
     val version: Int, val status: String, val triage: Int?
 )
@@ -19,6 +20,16 @@ data class HandoverRow(
 @Entity(tableName = "profile") data class ProfileRow(@PrimaryKey val id: Int = 1, val name: String, val role: String, val shift: String)
 /** Received-but-not-yet-acknowledged handovers and unresolved conflicts survive an app restart. */
 @Entity(tableName = "pending") data class PendingRow(@PrimaryKey val pkey: String, val kind: String, val json: String)
+@Entity(tableName = "cycles")
+data class CycleRow(
+    @PrimaryKey val id: String, val title: String, val wardId: String, val startDate: String, val endDate: String,
+    val status: String, val preparedBy: String, val participants: String, val head: String, val supervisor: String,
+    val notes: String, val actions: String, val createdAt: Long
+)
+@Entity(tableName = "templates")
+data class TemplateRow(
+    @PrimaryKey val id: String, val name: String, val wardType: String, val role: String, val items: String
+)
 
 @Dao interface BatonDao {
     @Query("SELECT * FROM handovers WHERE date = :d") fun observeDay(d: String): Flow<List<HandoverRow>>
@@ -40,15 +51,36 @@ data class HandoverRow(
     @Query("DELETE FROM handovers") suspend fun clearHandovers()
     @Query("DELETE FROM log") suspend fun clearLog()
     @Query("DELETE FROM wards") suspend fun clearWards()
+
+    @Query("SELECT * FROM cycles ORDER BY createdAt DESC") fun observeCycles(): Flow<List<CycleRow>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putCycle(c: CycleRow)
+    @Query("DELETE FROM cycles WHERE id = :id") suspend fun deleteCycle(id: String)
+    @Query("DELETE FROM cycles") suspend fun clearCycles()
+
+    @Query("SELECT * FROM templates ORDER BY name") fun observeTemplates(): Flow<List<TemplateRow>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putTemplate(t: TemplateRow)
+    @Query("DELETE FROM templates WHERE id = :id") suspend fun deleteTemplate(id: String)
+    @Query("DELETE FROM templates") suspend fun clearTemplates()
 }
 
-@Database(entities = [HandoverRow::class, LogRow::class, WardRow::class, ProfileRow::class, PendingRow::class], version = 2, exportSchema = false)
+@Database(entities = [HandoverRow::class, LogRow::class, WardRow::class, ProfileRow::class, PendingRow::class, CycleRow::class, TemplateRow::class], version = 3, exportSchema = false)
 abstract class BatonDb : RoomDatabase() {
     abstract fun dao(): BatonDao
     companion object {
         @Volatile private var inst: BatonDb? = null
+        private val M2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE handovers ADD COLUMN vitals TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE handovers ADD COLUMN acuity TEXT")
+                db.execSQL("ALTER TABLE handovers ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE handovers ADD COLUMN archivedAt INTEGER")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS cycles (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, wardId TEXT NOT NULL, startDate TEXT NOT NULL, endDate TEXT NOT NULL, status TEXT NOT NULL, preparedBy TEXT NOT NULL, participants TEXT NOT NULL, head TEXT NOT NULL, supervisor TEXT NOT NULL, notes TEXT NOT NULL, actions TEXT NOT NULL, createdAt INTEGER NOT NULL)""")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS templates (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, wardType TEXT NOT NULL, role TEXT NOT NULL, items TEXT NOT NULL)""")
+            }
+        }
         fun get(c: Context): BatonDb = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, BatonDb::class.java, "baton.db")
+                .addMigrations(M2_3)
                 .fallbackToDestructiveMigration()
                 .build().also { inst = it }
         }
@@ -58,15 +90,28 @@ abstract class BatonDb : RoomDatabase() {
 private val rowJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val taskSer = ListSerializer(Task.serializer())
 private val scoreSer = ListSerializer(ScoreEntry.serializer())
+private val vitalSer = ListSerializer(VitalEntry.serializer())
+private val strSer = ListSerializer(kotlinx.serialization.serializer<String>())
 
 fun Handover.toRow() = HandoverRow(
     id, date, shift.name, ward, bed, patient, sev.name, sbar.s, sbar.b, sbar.a, sbar.r,
-    rowJson.encodeToString(taskSer, tasks), rowJson.encodeToString(scoreSer, scores), givenBy, givenAt, receivedBy, readBack, version, status.name, triage
+    rowJson.encodeToString(taskSer, tasks), rowJson.encodeToString(scoreSer, scores),
+    rowJson.encodeToString(vitalSer, vitals), acuity?.name, if (archived) 1 else 0, archivedAt,
+    givenBy, givenAt, receivedBy, readBack, version, status.name, triage
 )
 fun HandoverRow.toModel() = Handover(
     date, runCatching { Shift.valueOf(shift) }.getOrDefault(Shift.DAY), ward, bed, patient,
     runCatching { Sev.valueOf(sev) }.getOrDefault(Sev.STABLE), Sbar(s, b, a, r),
     runCatching { rowJson.decodeFromString(taskSer, tasks) }.getOrDefault(emptyList()),
     runCatching { rowJson.decodeFromString(scoreSer, scores) }.getOrDefault(emptyList()),
+    runCatching { rowJson.decodeFromString(vitalSer, vitals) }.getOrDefault(emptyList()),
+    acuity?.let { runCatching { Acuity.valueOf(it) }.getOrNull() },
+    archived == 1, archivedAt,
     givenBy, givenAt, receivedBy, readBack, version, runCatching { Status.valueOf(status) }.getOrDefault(Status.DRAFT), triage
 )
+
+fun QipCycle.toRow() = CycleRow(id, title, wardId, startDate, endDate, status, preparedBy, participants, head, supervisor, notes, actions, createdAt)
+fun CycleRow.toModel() = QipCycle(id, title, wardId, startDate, endDate, status, preparedBy, participants, head, supervisor, notes, actions, createdAt)
+
+fun ChecklistTemplate.toRow() = TemplateRow(id, name, wardType, role, rowJson.encodeToString(strSer, items))
+fun TemplateRow.toModel() = ChecklistTemplate(id, name, wardType, role, runCatching { rowJson.decodeFromString(strSer, items) }.getOrDefault(emptyList()))
