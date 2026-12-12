@@ -319,24 +319,26 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    fun importBackupEncrypted(encoded: String, password: String): String = try {
-        val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
-        if (bytes.size < 6 + 1 + 16 + 12 + 16) return "Invalid backup file"
-        val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
-        if (header != "BATON1") return "Invalid backup format"
-        if (bytes[6].toInt() != 1) return "Unsupported backup version"
-        val salt = bytes.copyOfRange(7, 23)
-        val iv = bytes.copyOfRange(23, 35)
-        val ct = bytes.copyOfRange(35, bytes.size)
-        val key = deriveKey(password, salt)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        val plain = cipher.doFinal(ct)
-        val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
-        applyBackup(file)
-        "Backup restored (encrypted)"
-    } catch (_: Exception) {
-        "Restore failed: wrong password or corrupted backup"
+    fun importBackupEncrypted(encoded: String, password: String): String {
+        return try {
+            val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
+            if (bytes.size < 6 + 1 + 16 + 12 + 16) return "Invalid backup file"
+            val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
+            if (header != "BATON1") return "Invalid backup format"
+            if (bytes[6].toInt() != 1) return "Unsupported backup version"
+            val salt = bytes.copyOfRange(7, 23)
+            val iv = bytes.copyOfRange(23, 35)
+            val ct = bytes.copyOfRange(35, bytes.size)
+            val key = deriveKey(password, salt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val plain = cipher.doFinal(ct)
+            val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
+            applyBackup(file)
+            "Backup restored (encrypted)"
+        } catch (_: Exception) {
+            "Restore failed: wrong password or corrupted backup"
+        }
     }
 
     private fun applyBackup(file: BackupFile) {
