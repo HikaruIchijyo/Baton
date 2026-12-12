@@ -3,8 +3,10 @@ package com.qip.sbar
 import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,6 +105,44 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
     return Sbar(norm(0, s.s), norm(1, s.b), norm(2, s.a), norm(3, s.r))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun WardPickerField(label: String, value: String, wards: List<Ward>, selectedId: String, onSelect: (Ward) -> Unit, onAdd: (String, String) -> Unit, onDelete: (Ward) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var add by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<Ward?>(null) }
+    Column {
+        Cap(label); Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().clip(R14).background(S1).border(1.dp, Line, R14).tap { open = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(value, Tx, 14, mod = Modifier.weight(1f)); T("▾", Mu, 14)
+        }
+    }
+    val del = confirmDelete
+    if (del != null) Sheet("Remove ward?", "Remove \"${del.name}\" from the list. Existing handovers will NOT be deleted and will show as \"Unknown ward\".", { confirmDelete = null }) {
+        T("This only removes the ward from the list. Handovers keep their data.", Mu, 13)
+        Btn("Remove ward", Modifier.fillMaxWidth()) { onDelete(del); confirmDelete = null }
+        Ghost("Keep ward", Modifier.fillMaxWidth()) { confirmDelete = null }
+    } else if (add) {
+        var name by remember { mutableStateOf("") }; var type by remember { mutableStateOf("ER") }
+        Sheet("Add ward", "Create a ward. You can remove it later.", { add = false }) {
+            Field(name, { name = it }, "Ward name", Modifier.fillMaxWidth())
+            Cap("Type")
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { listOf("ER","IPD","ICU","OR","Other").forEach { t -> Pill(t, type == t) { type = t } } }
+            Btn("Add ward", Modifier.fillMaxWidth(), enabled = name.trim().isNotBlank()) { onAdd(name, type); add = false }
+            Ghost("Cancel", Modifier.fillMaxWidth()) { add = false }
+        }
+    } else if (open) Sheet("Select ward", "Choose a ward. Removed wards stay in history as \"Unknown ward\".", { open = false }) {
+        wards.forEach { w ->
+            val sel = w.id == selectedId
+            Row(Modifier.fillMaxWidth().clip(R14).background(if (sel) Pr.copy(alpha=.12f) else S1).border(1.dp, if (sel) Pr else Line, R14).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).tap { onSelect(w); open = false }) { T(w.name, if (sel) Pr else Tx, 15, FontWeight.Bold); T(w.type, Mu, 12) }
+                Box(Modifier.clip(CircleShape).background(S2).tap { confirmDelete = w }.padding(10.dp, 6.dp)) { T("Remove", CS, 12, FontWeight.Bold) }
+            }
+        }
+        if (wards.isEmpty()) T("No saved wards. Add ER or another ward.", Mu, 13)
+        Btn("Add ward", Modifier.fillMaxWidth()) { open = false; add = true }
+    }
+}
+
 @Composable fun EditorScreen(vm: QipVm, start: Handover, back: () -> Unit, share: () -> Unit) {
     val ctx = LocalContext.current
     val saved by vm.all.collectAsState()
@@ -184,9 +224,9 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
             if (exists) Ghost("Delete", danger = true) { confirmDelete = true }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Picker("Ward", ward?.let { "${it.name} · ${it.type}" } ?: "Select ward", vm.wards.map { "${it.name} · ${it.type}" }) { o ->
-                vm.wards.firstOrNull { "${it.name} · ${it.type}" == o }?.let { h = h.copy(ward = it.id); vm.selectWard(it) }
-            }
+            val wardLabel = ward?.let { "${it.name} · ${it.type}" } ?: vm.wardLabel(h.ward).let { if (it == "Unknown ward") "Unknown ward (select a ward)" else it }
+            WardPickerField(label = "Ward", value = wardLabel, wards = vm.wards, selectedId = h.ward, onSelect = { w -> h = h.copy(ward = w.id); vm.selectWard(w) }, onAdd = { n,t -> vm.addWard(n,t)?.let { h = h.copy(ward = it.id) } }, onDelete = { w -> vm.deleteWard(w) })
+            if (h.ward.isNotBlank() && vm.wards.none { it.id == h.ward }) T("This handover's saved ward was removed. It will be kept as \"Unknown ward\" until you select a ward.", CB, 12)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 Field(h.bed, { h = h.copy(bed = it.trim()) }, "Bed", Modifier.weight(1f))
                 Field(h.patient, { h = h.copy(patient = it) }, "Patient", Modifier.weight(2f))

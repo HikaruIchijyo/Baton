@@ -31,6 +31,7 @@ data class HandoverRow(
     @Query("SELECT hash FROM log ORDER BY id DESC LIMIT 1") suspend fun lastHash(): String?
     @Query("SELECT * FROM wards ORDER BY name") suspend fun wards(): List<WardRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putWard(w: WardRow)
+    @Query("DELETE FROM wards WHERE id = :id") suspend fun deleteWard(id: String)
     @Query("SELECT * FROM profile WHERE id = 1") suspend fun profile(): ProfileRow?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putProfile(p: ProfileRow)
     @Query("SELECT * FROM pending") suspend fun pending(): List<PendingRow>

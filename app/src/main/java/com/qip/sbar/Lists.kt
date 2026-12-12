@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
         Seg(listOf("This shift", "Whole day"), scope) { scope = it }
         T("Mark done when completed by the receiving shift. Tap again to undo.", Mu, 12, mod = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         if (rows.isEmpty()) Empty("No tasks", "Add handoff tasks in the Recommendation step of a handover.")
-        else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rows, key = { it.second.id }) { (h, t) ->
                 Panel(click = { vm.toggle(h, t) }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -80,7 +80,7 @@ import androidx.compose.ui.unit.dp
         if (vm.inbox.isEmpty() && vm.conflicts.isEmpty()) item { Empty("Nothing waiting", "Scan the sender's QR code, receive over Nearby, or paste a payload below.") }
         items(vm.inbox.sortedWith(compareBy<Handover>({ it.date }, { it.shift.ordinal }, { it.bed })), key = { "in-${it.id}-${it.version}" }) { h ->
             Panel {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Chip("${h.ward} · ${h.shift.label}", Pr); Chip(h.sev.title(), h.sev.col()) }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Chip("${vm.wardLabel(h.ward)} · ${h.shift.label}", Pr); Chip(h.sev.title(), h.sev.col()) }
                 Spacer(Modifier.height(8.dp))
                 T("Bed ${h.bed} · ${h.patient}", Tx, 15, FontWeight.Bold)
                 T("from ${h.givenBy ?: "unknown"} · v${h.version}${h.givenAt?.let { " · ${fmt(it)}" } ?: ""}", Mu, 12)
@@ -91,7 +91,7 @@ import androidx.compose.ui.unit.dp
         }
         items(vm.conflicts.toList(), key = { "cf-${it.first.id}-${it.second.version}" }) { pair ->
             Panel {
-                T("Conflict · Bed ${pair.first.bed} (${pair.first.ward} ${pair.first.shift.label})", CB, 14, FontWeight.Bold)
+                T("Conflict · Bed ${pair.first.bed} (${vm.wardLabel(pair.first.ward)} ${pair.first.shift.label})", CB, 14, FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 T("Mine: v${pair.first.version} · ${pair.first.status.name.lowercase()} · ${pair.first.givenBy ?: "-"}", Mu, 12)
                 T("S: ${pair.first.sbar.s.take(80)}", Mu, 11); T("R: ${pair.first.sbar.r.take(80)}", Mu, 11)
@@ -192,7 +192,8 @@ import androidx.compose.ui.unit.dp
                     Cap("By shift"); Spacer(Modifier.height(6.dp))
                     Shift.values().forEach { s -> val l = shown.filter { it.shift == s }; if (l.isNotEmpty()) T("${s.label}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
                     Spacer(Modifier.height(8.dp)); Cap("By ward"); Spacer(Modifier.height(6.dp))
-                    vm.wards.forEach { w -> val l = shown.filter { it.ward == w.id }; if (l.isNotEmpty()) T("${w.name}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
+                    val wardIds = (vm.wards.map { it.id } + shown.map { it.ward }).distinct()
+                    wardIds.forEach { wid -> val l = shown.filter { it.ward == wid }; if (l.isNotEmpty()) T("${vm.wardLabel(wid)}: %.1f/8 over ${l.size}".format(l.sumOf { it.score } / l.size.toFloat()), Tx, 13) }
                 }
                 val tips = listOf("Make a one-line situation mandatory before Give.", "Add code status, allergies and key meds to Background.", "Require a working impression, not just 'stable'.", "Require an if-then contingency for every unstable/watch patient.")
                 val weak = avgs.indexOf(avgs.minOrNull() ?: 0f)

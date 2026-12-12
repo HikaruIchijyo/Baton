@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3 - 2026-12-12 (pre-release)
+
+### Changed
+- Applied Stream-style 0.2 UI across the app (refreshed theme/components/shell/editor/share/lists), with a glassy transparent floating navbar.
+- Ward selector and other dropdown-style choices now use bottom sheets.
+- Ward list starts with only ER by default (no hardcoded ward list). You can add wards and remove saved wards via a confirmation bottom sheet; removing a ward does not delete handovers and missing wards display as "Unknown ward" while keeping original ward data/id.
+- Kept SBAR sections as separate S/B/A/R boxes (guided inputs + full-text fallback) and preserved existing handoff/share/QIP/audit behavior.
+- Updated version to `0.2.3`.
+
 ## 0.2.2 - 2026-12-09 (pre-release)
 
 ### Changed

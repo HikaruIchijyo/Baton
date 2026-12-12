@@ -30,7 +30,7 @@ import kotlinx.coroutines.delay
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(12.dp, 10.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph("‹") { back() }
-            Column(Modifier.padding(start = 12.dp)) { T("Share handover", Tx, 18, FontWeight.Bold); T("${if (allWards) "All wards" else vm.ward?.name ?: ""} · ${vm.shift.label} · ${vm.date}", Mu, 11) }
+            Column(Modifier.padding(start = 12.dp)) { T("Share handover", Tx, 18, FontWeight.Bold); T("${if (allWards) "All wards" else vm.ward?.name ?: vm.wardLabel(vm.ward?.id ?: "")} · ${vm.shift.label} · ${vm.date}", Mu, 11) }
         }
         Seg(listOf("QR code", "Nearby (offline)"), m) { m = it }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

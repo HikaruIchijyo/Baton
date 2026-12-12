@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +22,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -64,32 +75,45 @@ fun copyText(ctx: Context, label: String, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText(label, text)); Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
 }
 
+// ---------- tap (haptic tick) + stagger ----------
+@Composable fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val h = LocalHapticFeedback.current
+    return this.clickable(enabled = enabled) { h.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
+}
+/** List entry: 40 ms per index (capped at 8), 240 ms fade + 12 dp rise. */
+@Composable fun Modifier.stagger(index: Int): Modifier {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(minOf(index, 8) * 40L); shown = true }
+    val a by animateFloatAsState(if (shown) 1f else 0f, tween(240), label = "stagger")
+    return this.graphicsLayer { alpha = a; translationY = (1 - a) * 12.dp.toPx() }
+}
+
 // ---------- text + buttons ----------
 @Composable fun T(s: String, c: Color = Tx, sz: Int = 14, w: FontWeight = FontWeight.Normal, mod: Modifier = Modifier, max: Int = Int.MAX_VALUE, align: TextAlign? = null, deco: androidx.compose.ui.text.style.TextDecoration = androidx.compose.ui.text.style.TextDecoration.None) =
-    Text(s, mod, color = c, fontSize = sz.sp, fontWeight = w, lineHeight = (sz * 1.38).sp, maxLines = max, overflow = TextOverflow.Ellipsis, textAlign = align, textDecoration = deco)
+    Text(s, mod, color = c, fontSize = sz.sp, fontWeight = w, fontFamily = if (sz >= 22) Display else Figtree, lineHeight = (sz * 1.38).sp, maxLines = max, overflow = TextOverflow.Ellipsis, textAlign = align, textDecoration = deco)
 
 @Composable fun Cap(s: String, mod: Modifier = Modifier) = Text(s.uppercase(), mod, color = Mu, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
 
 @Composable fun Btn(s: String, mod: Modifier = Modifier, enabled: Boolean = true, click: () -> Unit) {
     val brush = if (enabled) Brush.horizontalGradient(listOf(Pr, Pr2)) else Brush.horizontalGradient(listOf(S3, S3))
-    Box(mod.clip(R14).background(brush).clickable(enabled = enabled, onClick = click).padding(horizontal = 20.dp, vertical = 14.dp), Alignment.Center) {
+    Box(mod.heightIn(min = 52.dp).clip(CircleShape).background(brush).tap(enabled, click).padding(horizontal = 24.dp), Alignment.Center) {
         T(s, if (enabled) On else Mu, 14, FontWeight.Bold)
     }
 }
 @Composable fun Ghost(s: String, mod: Modifier = Modifier, danger: Boolean = false, click: () -> Unit) {
-    Box(mod.clip(R14).background(S2).border(1.dp, Line, R14).clickable(onClick = click).padding(horizontal = 18.dp, vertical = 14.dp), Alignment.Center) {
+    Box(mod.heightIn(min = 52.dp).clip(CircleShape).background(S2).border(1.dp, Line, CircleShape).tap(true, click).padding(horizontal = 22.dp), Alignment.Center) {
         T(s, if (danger) CS else Tx, 14, FontWeight.Bold)
     }
 }
 @Composable fun Pill(s: String, sel: Boolean, accent: Color = Pr, mod: Modifier = Modifier, click: () -> Unit) {
-    Box(mod.clip(R14).background(if (sel) accent else S1).border(1.dp, if (sel) accent else Line, R14).clickable(onClick = click).padding(14.dp, 10.dp), Alignment.Center) {
+    Box(mod.heightIn(min = 44.dp).clip(CircleShape).background(if (sel) accent else S2).tap(true, click).padding(horizontal = 18.dp), Alignment.Center) {
         T(s, if (sel) On else Tx, 13, FontWeight.Bold)
     }
 }
 @Composable fun Chip(s: String, fg: Color, mod: Modifier = Modifier) =
-    Box(mod.clip(RoundedCornerShape(10.dp)).background(fg.copy(alpha = .16f)).padding(9.dp, 4.dp)) { T(s, fg, 11, FontWeight.Bold) }
+    Box(mod.clip(CircleShape).background(fg.copy(alpha = .16f)).padding(10.dp, 4.dp)) { T(s, fg, 11, FontWeight.Bold) }
 @Composable fun Glyph(s: String, enabled: Boolean = true, click: () -> Unit) =
-    Box(Modifier.size(40.dp).clip(CircleShape).background(S2).border(1.dp, Line, CircleShape).clickable(enabled = enabled, onClick = click), Alignment.Center) {
+    Box(Modifier.size(40.dp).clip(CircleShape).background(S2).border(1.dp, Line, CircleShape).tap(enabled, click), Alignment.Center) {
         T(s, if (enabled) Tx else Mu.copy(alpha = .35f), 20, FontWeight.Bold)
     }
 @Composable fun Avatar(name: String, click: () -> Unit) {
@@ -100,12 +124,12 @@ fun copyText(ctx: Context, label: String, text: String) {
 // ---------- containers ----------
 @Composable fun Panel(mod: Modifier = Modifier, click: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) =
     Column(
-        mod.fillMaxWidth().clip(Shapes18).background(Brush.verticalGradient(listOf(S2, S1))).border(1.dp, Line.copy(alpha = .7f), Shapes18)
+        mod.fillMaxWidth().clip(Shapes18).background(S1).border(1.dp, GlassEdge, Shapes18)
             .let { if (click != null) it.clickable(onClick = click) else it }.padding(16.dp),
         content = content
     )
 @Composable fun Stat(value: String, label: String, color: Color, mod: Modifier = Modifier) =
-    Column(mod.clip(R14).background(S1).border(1.dp, Line.copy(alpha = .7f), R14).padding(12.dp)) { T(value, color, 22, FontWeight.Bold); T(label, Mu, 11) }
+    Column(mod.clip(R14).background(S1).border(1.dp, GlassEdge, R14).padding(12.dp)) { T(value, color, 22, FontWeight.Bold); T(label, Mu, 11) }
 
 @Composable fun Head(small: String, big: String, trailing: (@Composable () -> Unit)? = null) =
     Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 20.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -114,9 +138,9 @@ fun copyText(ctx: Context, label: String, text: String) {
     }
 
 @Composable fun Seg(opts: List<String>, sel: Int, mod: Modifier = Modifier.padding(16.dp, 8.dp), on: (Int) -> Unit) =
-    Row(mod.fillMaxWidth().clip(Shapes18).background(S1).border(1.dp, Line, Shapes18).padding(4.dp), Arrangement.spacedBy(4.dp)) {
+    Row(mod.fillMaxWidth().clip(CircleShape).background(S2).padding(4.dp), Arrangement.spacedBy(4.dp)) {
         opts.forEachIndexed { i, o ->
-            Box(Modifier.weight(1f).clip(R14).background(if (i == sel) Pr else Color.Transparent).clickable { on(i) }.padding(vertical = 10.dp), Alignment.Center) {
+            Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).background(if (i == sel) Pr else Color.Transparent).tap { on(i) }, Alignment.Center) {
                 T(o, if (i == sel) On else Mu, 12, FontWeight.Bold)
             }
         }
@@ -143,7 +167,7 @@ fun copyText(ctx: Context, label: String, text: String) {
 }
 
 @Composable fun SbarDots(h: Handover) {
-    val cols = listOf(CS, CB, CA, CR)
+    val cols = SBAR
     val sc = listOf(sec(h.sbar.s), sec(h.sbar.b), sec(h.sbar.a), sec(h.sbar.r, true))
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         "SBAR".forEachIndexed { i, c ->
@@ -192,29 +216,29 @@ fun copyText(ctx: Context, label: String, text: String) {
     val today = Shifts.date(); val isToday = vm.date == today
     val label = vm.date.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Glyph("‹") { vm.selectDate(vm.date.minusDays(1)) }
-        Column(Modifier.weight(1f).clickable(enabled = !isToday) { vm.selectDate(today) }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Glyph("‹") { vm.setDate(vm.date.minusDays(1)) }
+        Column(Modifier.weight(1f).clickable(enabled = !isToday) { vm.setDate(today) }, horizontalAlignment = Alignment.CenterHorizontally) {
             T(label, Tx, 16, FontWeight.Bold)
             T(if (isToday) "Today" else "History · tap to go to today", if (isToday) CA else CB, 11)
         }
-        Glyph("›", enabled = !isToday) { vm.selectDate(vm.date.plusDays(1)) }
+        Glyph("›", enabled = !isToday) { vm.setDate(vm.date.plusDays(1)) }
     }
 }
 
 @Composable fun ShiftTabs(vm: QipVm, counts: Map<Shift, Int>) {
     val now = Shifts.current(); val today = vm.date == Shifts.date()
-    Row(Modifier.padding(16.dp, 12.dp).fillMaxWidth().clip(Shapes18).background(S1).border(1.dp, Line, Shapes18).padding(4.dp), Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.padding(16.dp, 12.dp).fillMaxWidth().clip(RoundedCornerShape(30.dp)).background(S2).padding(4.dp), Arrangement.spacedBy(4.dp)) {
         Shift.values().forEach { s ->
             val sel = vm.shift == s
             val tag = listOfNotNull(if (s == vm.profile.shift) "YOU" else null, if (today && s == now) "NOW" else null).joinToString(" · ")
             Column(
-                Modifier.weight(1f).clip(R14).background(if (sel) Brush.verticalGradient(listOf(Pr, Pr2)) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
-                    .clickable { vm.selectShift(s) }.padding(vertical = 9.dp),
+                Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(if (sel) Brush.verticalGradient(listOf(Pr, Pr2)) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .tap { vm.selectShift(s) }.padding(vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 T(s.label, if (sel) On else Tx, 14, FontWeight.Bold)
                 T("${counts[s] ?: 0} pt · ${s.range}", if (sel) On.copy(alpha = .75f) else Mu, 10)
-                T(tag.ifBlank { " " }, if (sel) On else CA, 9, FontWeight.Bold)
+                T(tag.ifBlank { " " }, if (sel) On else Pr, 9, FontWeight.Bold)
             }
         }
     }
@@ -222,18 +246,30 @@ fun copyText(ctx: Context, label: String, text: String) {
 
 enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("Inbox"), REPORT("Report") }
 
+@Composable fun DockIcon(d: Dest, c: Color) = Canvas(Modifier.size(24.dp)) {
+    val u = size.minDimension / 24f; val st = Stroke(2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    when (d) {
+        Dest.HOME -> drawPath(Path().apply { moveTo(4 * u, 11 * u); lineTo(12 * u, 4 * u); lineTo(20 * u, 11 * u); moveTo(6 * u, 10 * u); lineTo(6 * u, 20 * u); lineTo(18 * u, 20 * u); lineTo(18 * u, 10 * u) }, c, style = st)
+        Dest.TASKS -> listOf(6f, 12f, 18f).forEach { y -> drawLine(c, Offset(10 * u, y * u), Offset(20 * u, y * u), 2f * u, StrokeCap.Round); drawCircle(c, 1.7f * u, Offset(5 * u, y * u)) }
+        Dest.INBOX -> drawPath(Path().apply { moveTo(3 * u, 13 * u); lineTo(7 * u, 5 * u); lineTo(17 * u, 5 * u); lineTo(21 * u, 13 * u); lineTo(21 * u, 19 * u); lineTo(3 * u, 19 * u); close(); moveTo(3 * u, 13 * u); lineTo(9 * u, 13 * u); lineTo(10.5f * u, 16 * u); lineTo(13.5f * u, 16 * u); lineTo(15 * u, 13 * u); lineTo(21 * u, 13 * u) }, c, style = st)
+        Dest.REPORT -> listOf(6f to 13f, 12f to 5f, 18f to 9f).forEach { (x, y) -> drawLine(c, Offset(x * u, 20 * u), Offset(x * u, y * u), 3f * u, StrokeCap.Round) }
+    }
+}
+
+/** Floating icon-only pill: active destination is an accent circle, the rest are plain icons. Hidden on secondary screens. */
 @Composable fun Dock(tab: Dest, badges: Map<Dest, Int>, on: (Dest) -> Unit) {
-    val shape = RoundedCornerShape(26.dp)
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp, 8.dp, 16.dp, 12.dp).clip(shape).background(S2).border(1.dp, Line, shape).padding(6.dp),
-        Arrangement.spacedBy(4.dp)
-    ) {
-        Dest.values().forEach { d ->
-            val sel = d == tab; val n = badges[d] ?: 0
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (sel) S3 else Color.Transparent).clickable { on(d) }.padding(vertical = 11.dp), Alignment.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    T(d.label, if (sel) Pr else Mu, 12, if (sel) FontWeight.Bold else FontWeight.Normal)
-                    if (n > 0) Box(Modifier.clip(CircleShape).background(if (d == Dest.INBOX) CS else Pr).padding(5.dp, 1.dp)) { T("$n", On, 10, FontWeight.Bold) }
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp), Alignment.Center) {
+        Row(
+            Modifier.height(64.dp).clip(CircleShape).background(Color(0xA614161A)).border(1.dp, Color(0x55FFFFFF), CircleShape)
+                .background(Brush.verticalGradient(listOf(Color(0x33FFFFFF), Color(0x0FFFFFFF)))).padding(horizontal = 8.dp, vertical = 6.dp),
+            Arrangement.spacedBy(2.dp), Alignment.CenterVertically
+        ) {
+            Dest.values().forEach { d ->
+                val sel = d == tab; val n = badges[d] ?: 0
+                val bg by animateColorAsState(if (sel) Pr else Color.Transparent, label = "dock")
+                Box(Modifier.size(50.dp).clip(CircleShape).background(bg).tap { on(d) }.semantics { contentDescription = d.label }, Alignment.Center) {
+                    DockIcon(d, if (sel) On else Tx)
+                    if (n > 0) Box(Modifier.align(Alignment.TopEnd).padding(3.dp).clip(CircleShape).background(CS).padding(5.dp, 1.dp)) { T("$n", On, 9, FontWeight.Bold) }
                 }
             }
         }

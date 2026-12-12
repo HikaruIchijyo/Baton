@@ -68,7 +68,12 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     private suspend fun load() {
         withContext(io) { migrateLegacy() }
         val p = withContext(io) { dao.profile() }
-        val w = withContext(io) { dao.wards() }
+        var w = withContext(io) { dao.wards() }
+        if (w.isEmpty()) {
+            val er = WardRow("ER", "ER", "ER")
+            withContext(io) { dao.putWard(er) }
+            w = listOf(er)
+        }
         val pend = withContext(io) { dao.pending() }
         if (p != null) {
             profile = Profile(p.name, p.role, runCatching { Shift.valueOf(p.shift) }.getOrDefault(Shift.DAY)); shift = profile.shift
@@ -91,8 +96,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             dao.putAll(st.items.map { it.toRow() })
             st.log.forEach { dao.addLog(LogRow(ts = it.ts, text = it.text, hash = it.hash)) }
             (st.items.map { it.ward } + st.wardId).filter { it.isNotBlank() }.distinct().forEach { id ->
-                val known = mapOf("ER" to "Emergency", "4B" to "Medicine 4B", "5A" to "Surgery 5A")
-                dao.putWard(WardRow(id, known[id] ?: id, if (id == "ER") "ER" else if (id == "ICU") "ICU" else "IPD"))
+                dao.putWard(WardRow(id, id, if (id.equals("ER", true)) "ER" else "IPD"))
             }
             if (st.profile.name.isNotBlank()) dao.putProfile(ProfileRow(1, st.profile.name, st.profile.role, st.profile.shift.name))
             f.renameTo(File(f.parentFile, "baton-state.json.migrated"))
@@ -102,13 +106,25 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     // ---- selection ----
     fun selectWard(w: Ward) { ward = w; prefs.edit().putString("ward", w.id).apply() }
     fun selectShift(s: Shift) { shift = s }
-    fun selectDate(d: LocalDate) { date = d; dateKey.value = d.toString() }
+    fun setDate(d: LocalDate) { date = d; dateKey.value = d.toString() }
+    fun wardName(id: String): String = wards.firstOrNull { it.id == id }?.let { "${it.name} · ${it.type}" } ?: "Unknown ward"
+    fun wardLabel(id: String): String = wards.firstOrNull { it.id == id }?.name ?: "Unknown ward"
+
     fun addWard(name: String, type: String): Ward? {
         val n = name.trim(); if (n.isBlank()) return null
         wards.firstOrNull { it.name.equals(n, true) || it.id.equals(n, true) }?.let { selectWard(it); return it }
-        val w = Ward(n.uppercase().replace(Regex("\\s+"), "-"), n, type)
+        val w = Ward(n.uppercase().replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').ifBlank { n }, n, type)
         wards.add(w); bg { dao.putWard(WardRow(w.id, w.name, w.type)) }
         note("Ward added: ${w.name} (${w.type})"); selectWard(w); return w
+    }
+    fun deleteWard(w: Ward) {
+        wards.removeAll { it.id == w.id }
+        bg { dao.deleteWard(w.id) }
+        if (ward?.id == w.id) {
+            ward = wards.firstOrNull()
+            ward?.let { prefs.edit().putString("ward", it.id).apply() } ?: prefs.edit().remove("ward").apply()
+        }
+        note("Ward removed from list: ${w.name} (${w.type})")
     }
     fun updateProfile(p: Profile) {
         profile = p; shift = p.shift
@@ -142,7 +158,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = base + 1)
         bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(given.toRow()) }
         shift = h.shift; ward = wards.firstOrNull { it.id == h.ward } ?: ward
-        runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { selectDate(it) }
+        runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { setDate(it) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v${given.version}")
         return null
     }
