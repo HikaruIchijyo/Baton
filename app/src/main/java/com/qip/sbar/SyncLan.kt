@@ -173,6 +173,27 @@ object LanSyncClient {
     }
 }
 
+fun buildLanConnectPayload(hostUrl: String, token: String, name: String = ""): String {
+    val obj = org.json.JSONObject().apply {
+        put("v", 1)
+        put("u", hostUrl.trim().removeSuffix("/"))
+        put("t", token)
+        put("n", name)
+    }
+    val b64 = android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+    return "BATONLAN1:$b64"
+}
+
+fun parseLanConnectPayload(raw: String): Triple<String, String, String>? {
+    val s = raw.trim()
+    if (!s.startsWith("BATONLAN1:")) return null
+    return runCatching {
+        val json = String(android.util.Base64.decode(s.removePrefix("BATONLAN1:"), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE), Charsets.UTF_8)
+        val o = org.json.JSONObject(json)
+        Triple(o.optString("u"), o.optString("t"), o.optString("n"))
+    }.getOrNull()?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() }
+}
+
 fun localIpAddress(ctx: Context): String {
     // Try wifi
     runCatching {

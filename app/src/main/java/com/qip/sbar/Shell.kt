@@ -277,6 +277,11 @@ import androidx.compose.runtime.rememberCoroutineScope
     var lanHost by remember { mutableStateOf("") }
     var lanToken by remember { mutableStateOf("") }
     var lanBusy by remember { mutableStateOf(false) }
+    var lanQr by remember { mutableStateOf("") }
+    var scanLan by remember { mutableStateOf(false) }
+    var adminPin by remember { mutableStateOf("") }
+    var adminPin2 by remember { mutableStateOf("") }
+    var adminUnlock by remember { mutableStateOf("") }
     val lanServer = remember { LanSyncServer(vm) }
     DisposableEffect(Unit) { onDispose { lanServer.stop() } }
 
@@ -373,8 +378,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 
     Column(Modifier.fillMaxSize()) {
         Head("Baton · offline & on-device", "Settings") { Ghost("Back") { back() } }
+        if (vm.adminLockEnabled && !vm.adminUnlocked) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Panel {
+                    T("Admin settings locked", Tx, 18, FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    T("Enter the admin PIN to change settings on this device. Handover entry is not affected.", Mu, 13)
+                    Spacer(Modifier.height(12.dp))
+                    Field(adminUnlock, { adminUnlock = it.filter(Char::isDigit).take(8) }, "Admin PIN", Modifier.fillMaxWidth())
+                    vm.adminLockError?.let { Spacer(Modifier.height(8.dp)); T(it, CS, 13) }
+                    Spacer(Modifier.height(12.dp))
+                    Btn("Unlock settings", Modifier.fillMaxWidth(), enabled = adminUnlock.length >= 4) {
+                        val ok = vm.unlockAdmin(adminUnlock)
+                        if (!ok) adminUnlock = ""
+                    }
+                }
+            }
+            return
+        }
         Seg(sections, section) { section = it }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (msg.isNotBlank()) Panel { T(msg, if (msg.contains("failed", true) || msg.contains("denied", true) || msg.contains("Wrong", true) || msg.contains("mismatch", true) || msg.contains("required", true)) CS else CA, 12) }
             when (section) {
                 0 -> {
                     Panel {
@@ -582,30 +606,74 @@ import androidx.compose.runtime.rememberCoroutineScope
                         }
                         if (vm.appLockEnabled) { Spacer(Modifier.height(8.dp)); Ghost("Lock now", Modifier.fillMaxWidth()) { vm.lockNow() } }
                     }
+                    Panel {
+                        T("Admin settings PIN (optional)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Controls who can change settings on this device. Role name is only a label; this PIN enforces settings access. No recovery if forgotten.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        T(if (vm.adminLockEnabled) "Admin settings lock is ON" else "Admin settings lock is OFF", if (vm.adminLockEnabled) CA else Mu, 13, FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Field(adminPin, { adminPin = it.filter(Char::isDigit).take(8) }, "New admin PIN (4-8 digits)", Modifier.fillMaxWidth())
+                        Field(adminPin2, { adminPin2 = it.filter(Char::isDigit).take(8) }, "Confirm admin PIN", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Btn("Enable / change", Modifier.weight(1f), enabled = adminPin.length >= 4 && adminPin == adminPin2) {
+                                msg = vm.setAdminPin(adminPin); adminPin = ""; adminPin2 = ""
+                            }
+                            Ghost("Disable", Modifier.weight(1f), danger = true, enabled = vm.adminLockEnabled) { vm.disableAdminPin(); msg = "Admin settings PIN disabled" }
+                        }
+                        if (vm.adminLockEnabled) { Spacer(Modifier.height(8.dp)); Ghost("Lock settings now", Modifier.fillMaxWidth()) { vm.lockAdmin(); adminUnlock = "" } }
+                    }
                 }
                 6 -> {
                     Panel {
                         T("Device sync (local)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Sync over same Wi‑Fi/LAN (Phase 2) or use Nearby/QR from Share/Inbox (Phase 1). Encrypted sync payload with preview before apply. Never syncs app lock/PIN, backup secrets, or backup file location. Profile is not included by default.", Mu, 12)
+                        T("Sync over same Wi‑Fi/LAN. Start server and let the other device scan the QR (or use manual URL/token). Encrypted payload, preview before apply. Never syncs app lock/PIN, backup secrets, or backup file location.", Mu, 12)
                         Spacer(Modifier.height(10.dp))
                         T(if (lanRunning) "LAN sync server: ON" else "LAN sync server: OFF", if (lanRunning) CA else Mu, 13, FontWeight.Bold)
                         if (lanInfo.isNotBlank()) { Spacer(Modifier.height(6.dp)); T(lanInfo, Mu, 12) }
+                        if (lanRunning && lanQr.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            T("Scan this QR on the other device", Tx, 13, FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Qr(lanQr, Modifier.size(220.dp)) }
+                            Spacer(Modifier.height(6.dp))
+                            T("QR contains connection info only (URL + token), not your data.", Mu, 11)
+                        }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Btn(if (lanRunning) "Stop server" else "Start server", Modifier.weight(1f)) {
-                                if (lanRunning) { lanServer.stop(); lanRunning = false; lanInfo = "Server stopped" }
+                                if (lanRunning) { lanServer.stop(); lanRunning = false; lanInfo = "Server stopped"; lanQr = "" }
                                 else {
                                     lanServer.start(); lanRunning = lanServer.running
                                     val ip = localIpAddress(ctx)
-                                    lanInfo = if (lanRunning) "Share this on same Wi‑Fi:\nhttp://$ip:${lanServer.actualPort}\nToken: ${lanServer.token}\n(Keep this screen open while syncing)" else (lanServer.lastError ?: "Could not start server")
+                                    val url = "http://$ip:${lanServer.actualPort}"
+                                    lanQr = if (lanRunning) buildLanConnectPayload(url, lanServer.token, vm.meLabel) else ""
+                                    lanInfo = if (lanRunning) "Share/scan on same Wi‑Fi:\n$url\nToken: ${lanServer.token}\n(Keep this screen open while syncing)" else (lanServer.lastError ?: "Could not start server")
                                 }
                             }
                             Ghost("Copy info", Modifier.weight(1f), enabled = lanInfo.isNotBlank()) { copyText(ctx, "baton-sync", lanInfo); msg = "Sync info copied" }
                         }
                     }
                     Panel {
-                        T("Pull / push from another device", Tx, 15, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Enter the other device's server URL and token. Use Preview first; apply happens after review.", Mu, 12)
+                        T("Connect by QR / pull-push", Tx, 15, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Scan the other device's server QR to fill connection details automatically, or enter URL/token manually. Preview before apply.", Mu, 12)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Ghost(if (scanLan) "Stop scan" else "Scan server QR", Modifier.weight(1f)) { scanLan = !scanLan }
+                            Ghost("Clear", Modifier.weight(1f)) { lanHost = ""; lanToken = ""; msg = "Connection cleared" }
+                        }
+                        if (scanLan) {
+                            Spacer(Modifier.height(10.dp))
+                            QrScanner(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(16.dp))) { value ->
+                                val parsed = parseLanConnectPayload(value)
+                                if (parsed != null) {
+                                    lanHost = parsed.first; lanToken = parsed.second; scanLan = false
+                                    msg = "Server QR scanned${if (parsed.third.isNotBlank()) " (${parsed.third})" else ""}. You can Preview pull now."
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            T("Point camera at the server QR shown on the other device.", Mu, 11)
+                        }
                         Spacer(Modifier.height(8.dp))
                         Field(lanHost, { lanHost = it }, "Server URL (e.g. http://192.168.1.5:45678)", Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))

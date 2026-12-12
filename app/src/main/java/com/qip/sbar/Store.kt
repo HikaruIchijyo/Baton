@@ -102,6 +102,12 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         private set
     var appLockError by mutableStateOf<String?>(null)
         private set
+    var adminLockEnabled by mutableStateOf(prefs.getBoolean("admin_lock", false) && !prefs.getString("admin_pin", null).isNullOrBlank())
+        private set
+    var adminUnlocked by mutableStateOf(!(prefs.getBoolean("admin_lock", false) && !prefs.getString("admin_pin", null).isNullOrBlank()))
+        private set
+    var adminLockError by mutableStateOf<String?>(null)
+        private set
     private var autoBackupJob: Job? = null
     @Volatile private var restoring = false
 
@@ -835,6 +841,27 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val ok = pin == prefs.getString("app_pin", null)
         appUnlocked = ok || !appLockEnabled
         appLockError = if (ok || !appLockEnabled) null else "Wrong PIN"
+        return ok
+    }
+
+    // ---- optional admin/settings PIN (local, controls who can change settings) ----
+    fun setAdminPin(pin: String): String {
+        if (pin.length < 4) return "PIN must be at least 4 digits"
+        prefs.edit().putString("admin_pin", pin).putBoolean("admin_lock", true).apply()
+        adminLockEnabled = true; adminUnlocked = true; adminLockError = null
+        note("Admin settings PIN enabled")
+        return "Admin settings PIN enabled"
+    }
+    fun disableAdminPin() {
+        prefs.edit().remove("admin_pin").putBoolean("admin_lock", false).apply()
+        adminLockEnabled = false; adminUnlocked = true; adminLockError = null
+        note("Admin settings PIN disabled")
+    }
+    fun lockAdmin() { if (adminLockEnabled) { adminUnlocked = false; adminLockError = null } }
+    fun unlockAdmin(pin: String): Boolean {
+        val ok = pin == prefs.getString("admin_pin", null)
+        adminUnlocked = ok || !adminLockEnabled
+        adminLockError = if (ok || !adminLockEnabled) null else "Wrong admin PIN"
         return ok
     }
 

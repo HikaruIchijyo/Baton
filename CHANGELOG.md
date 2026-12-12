@@ -1,3 +1,14 @@
+# Changelog
+
+## 0.4.1 - 2026-12-12 (pre-release)
+
+### Added
+- **LAN sync QR connect**: starting the LAN sync server shows a QR code; scanning it auto-fills server URL/token and lets you Preview/Apply pull (manual URL/token still available).
+- **Admin settings PIN**: optional local admin PIN to control who can change Settings (wards/backup/restore/sync/lock). Role remains a visible label; admin PIN enforces settings access on-device.
+
+### Changed
+- Sync/Settings UX: clearer sync connection flow and admin-lock prompts.
+
 ## 0.3.0 - 2026-12-12 (pre-release)
 
 ### Added
