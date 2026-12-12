@@ -293,7 +293,7 @@ import androidx.compose.runtime.rememberCoroutineScope
         Ghost("Cancel", Modifier.fillMaxWidth()) { addWard = false }
     }
     val delWard = removeWard
-    if (delWard != null) Sheet("Remove ward?", "Remove "${delWard.name}" from the list. Existing handovers will NOT be deleted and will show as "Unknown ward".", { removeWard = null }) {
+    if (delWard != null) Sheet("Remove ward?", "Remove \"${delWard.name}\" from the list. Existing handovers will NOT be deleted and will show as \"Unknown ward\".", { removeWard = null }) {
         T("This only removes the ward from the list.", Mu, 13)
         Btn("Remove ward", Modifier.fillMaxWidth()) { vm.deleteWard(delWard); removeWard = null }
         Ghost("Keep ward", Modifier.fillMaxWidth()) { removeWard = null }
@@ -352,7 +352,7 @@ import androidx.compose.runtime.rememberCoroutineScope
                 1 -> {
                     Panel {
                         T("Wards", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Current ward: ${vm.ward?.name ?: "none"}. Removing a ward keeps handover history and shows it as "Unknown ward".", Mu, 12)
+                        T("Current ward: ${vm.ward?.name ?: \"none\"}. Removing a ward keeps handover history and shows it as \"Unknown ward\".", Mu, 12)
                         Spacer(Modifier.height(10.dp))
                         vm.wards.forEach { w ->
                             val sel = vm.ward?.id == w.id

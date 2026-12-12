@@ -7,6 +7,11 @@
 
 # Changelog
 
+## 0.3.4 - 2026-12-12 (pre-release)
+
+### Fixed
+- Fixed Settings screen Kotlin compile error (escaped quotes) so release build passes.
+
 ## 0.3.3 - 2026-12-12 (pre-release)
 
 ### Fixed
