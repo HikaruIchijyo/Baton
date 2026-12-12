@@ -352,7 +352,8 @@ import androidx.compose.runtime.rememberCoroutineScope
                 1 -> {
                     Panel {
                         T("Wards", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Current ward: ${vm.ward?.name ?: \"none\"}. Removing a ward keeps handover history and shows it as \"Unknown ward\".", Mu, 12)
+                        val curWardName = vm.ward?.name ?: "none"
+                        T("Current ward: $curWardName. Removing a ward keeps handover history and shows it as \"Unknown ward\".", Mu, 12)
                         Spacer(Modifier.height(10.dp))
                         vm.wards.forEach { w ->
                             val sel = vm.ward?.id == w.id
@@ -428,7 +429,7 @@ import androidx.compose.runtime.rememberCoroutineScope
                         T("About", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
                         T("Baton (QIP / SBAR). Offline, on-device. Communication/QIP aid, not a medical record.", Mu, 13)
                         Spacer(Modifier.height(8.dp))
-                        val ver = ctx.packageManager.runCatching { getPackageInfo(ctx.packageName, 0).versionName ?: "0.3.2" }.getOrDefault("0.3.2")
+                        val ver = ctx.packageManager.runCatching { getPackageInfo(ctx.packageName, 0).versionName ?: "0.3.5" }.getOrDefault("0.3.5")
                         T("Version: $ver", Mu, 12)
                     }
                     Panel {

@@ -7,6 +7,11 @@
 
 # Changelog
 
+## 0.3.5 - 2026-12-12 (pre-release)
+
+### Fixed
+- Fixed Settings screen Kotlin string-template compile error in ward section (caused v0.3.2-v0.3.4 CI failures).
+
 ## 0.3.4 - 2026-12-12 (pre-release)
 
 ### Fixed
