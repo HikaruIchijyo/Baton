@@ -12,8 +12,8 @@ android {
         applicationId = "com.qip.sbar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.3"
+        versionCode = 8
+        versionName = "0.2.4"
     }
     buildTypes {
         debug {
@@ -55,7 +55,6 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     // Nearby Connections (offline peer-to-peer)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
 

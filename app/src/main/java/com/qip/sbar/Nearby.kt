@@ -16,11 +16,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 
-// ---------- QR scanner (CameraX + ML Kit) ----------
+// ---------- QR scanner (CameraX + ZXing) ----------
 @Composable fun QrScanner(modifier: Modifier = Modifier, onValue: (String) -> Unit) {
     val ctx = LocalContext.current
     val hasCam = remember { ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED }
@@ -35,8 +38,7 @@ import java.util.concurrent.Executors
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val scanner = remember { BarcodeScanning.getClient() }
-    DisposableEffect(Unit) { onDispose { try { scanner.close() } catch (_: Exception) {}; executor.shutdown() } }
+    DisposableEffect(Unit) { onDispose { executor.shutdown() } }
 
     AndroidView(factory = { c ->
         val previewView = androidx.camera.view.PreviewView(c)
@@ -48,16 +50,15 @@ import java.util.concurrent.Executors
                 val analysis = androidx.camera.core.ImageAnalysis.Builder().setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 var last = 0L
                 analysis.setAnalyzer(executor) { imageProxy ->
-                    val media = imageProxy.image
-                    if (media != null) {
+                    try {
                         val now = System.currentTimeMillis()
-                        if (now - last > 250) {
-                            val img = InputImage.fromMediaImage(media, imageProxy.imageInfo.rotationDegrees)
-                            scanner.process(img).addOnSuccessListener { codes ->
-                                codes.firstOrNull()?.rawValue?.let { v -> last = now; onValue(v) }
-                            }.addOnCompleteListener { imageProxy.close() }
-                        } else imageProxy.close()
-                    } else imageProxy.close()
+                        if (now - last <= 250) { imageProxy.close(); return@setAnalyzer }
+                        val v = decodeFrameZx(imageProxy)
+                        imageProxy.close()
+                        if (v != null) { last = now; onValue(v) }
+                    } catch (_: Exception) {
+                        try { imageProxy.close() } catch (_: Exception) {}
+                    }
                 }
                 provider.unbindAll()
                 provider.bindToLifecycle(lifecycleOwner, androidx.camera.core.CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
@@ -65,6 +66,35 @@ import java.util.concurrent.Executors
         }, ContextCompat.getMainExecutor(c))
         previewView
     }, modifier = modifier)
+}
+
+
+// Decode a QR/barcode from a CameraX frame using ZXing core (no ML Kit native libs).
+private fun decodeFrameZx(imageProxy: androidx.camera.core.ImageProxy): String? = runCatching {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val buf = plane.buffer.duplicate()
+    val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+    val rot = imageProxy.imageInfo.rotationDegrees
+    val w = imageProxy.width
+    val h = imageProxy.height
+    val (sw, sh, data) = if (rot == 90 || rot == 270) rotateY(bytes, w, h, rot) else Triple(w, h, bytes)
+    val source = PlanarYUVLuminanceSource(data, sw, sh, 0, 0, sw, sh, false)
+    val bitmap = BinaryBitmap(HybridBinarizer(source))
+    val reader = MultiFormatReader().apply { setHints(mapOf(DecodeHintType.TRY_HARDER to true)) }
+    val result = reader.decode(bitmap)
+    result?.text?.takeIf { it.isNotBlank() }
+}.getOrNull()
+
+private fun rotateY(data: ByteArray, width: Int, height: Int, rotation: Int): Triple<Int, Int, ByteArray> {
+    val out = ByteArray(data.size)
+    var i = 0
+    if (rotation == 90) {
+        for (x in 0 until width) for (y in height - 1 downTo 0) out[i++] = data[y * width + x]
+        return Triple(height, width, out)
+    }
+    // 270
+    for (x in width - 1 downTo 0) for (y in height - 1 downTo 0) out[i++] = data[y * width + x]
+    return Triple(height, width, out)
 }
 
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 - 2026-12-12 (pre-release)
+
+### Changed
+- Reduced the release APK size (~10x smaller): removed ML Kit barcode-scanning, which bundled ~20 MB of native libs (`libbarhopper_v3.so` per ABI) and ~1 MB of TFLite models, and switched camera QR/barcode scanning to ZXing (already a dependency) on CameraX frames.
+- Version updated to `0.2.4`.
+
 ## 0.2.3 - 2026-12-12 (pre-release)
 
 ### Changed
