@@ -22,6 +22,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
 
 // ---------- QR scanner (CameraX + ZXing) ----------
 @Composable fun QrScanner(modifier: Modifier = Modifier, onValue: (String) -> Unit) {
@@ -133,8 +134,13 @@ internal class NearbyState(
             override fun onPayloadReceived(endpointId: String, payload: Payload) {
                 val bytes = payload.asBytes() ?: return
                 val msg = bytes.toString(Charsets.UTF_8)
-                val res = vm.import(msg)
-                status = "Received: $res"
+                if (vm.isSyncPayload(msg)) {
+                    status = "Sync payload received — review in Inbox to apply"
+                    vm.queueIncomingSync(msg, connected[endpointId] ?: endpointId)
+                } else {
+                    val res = vm.import(msg)
+                    status = "Received: $res"
+                }
             }
             override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
                 if (update.status == PayloadTransferUpdate.Status.SUCCESS) status = "Transfer complete"
