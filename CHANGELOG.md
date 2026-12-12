@@ -7,6 +7,19 @@
 
 # Changelog
 
+## 0.3.2 - 2026-12-12 (pre-release)
+
+### Added
+- **File backup/restore (encrypted)**: Settings now uses SAF file backup/restore only (no text copy/paste backup). Backup files are encrypted (AES-GCM, password-protected).
+- **Backup now**: one-tap manual encrypted backup to a selected file.
+- **Auto backup**: optional auto backup to a selected file after changes (debounced), with saved on-device backup password, last-backup status, and error display.
+- **Editable Settings**: profile/role/shift and ward management are editable directly in Settings (ward remove still requires confirmation and keeps handover history as "Unknown ward").
+
+### Changed
+- Home share button text simplified from `Share ⇪` to `Share`.
+- Settings top bar/layout aligned with the rest of the app for better visibility/consistency.
+- Version updated to `0.3.2`.
+
 ## 0.2.5 - 2026-12-12 (pre-release)
 
 ### Fixed

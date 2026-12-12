@@ -1,6 +1,8 @@
 package com.qip.sbar
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 @Composable fun QipApp(vm: QipVm = viewModel()) {
     var tab by remember { mutableStateOf(Dest.HOME) }
@@ -195,7 +199,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
         }
         if (vm.ward != null) {
             T("${vm.shift.label} shift · $count patient${if (count == 1) "" else "s"} · $attention need attention", Mu, 14, mod = Modifier.padding(top = 6.dp, bottom = 16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Btn("＋ Patient") { onNew() }; Ghost("Share ⇪") { onShare() } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Btn("＋ Patient") { onNew() }; Ghost("Share") { onShare() } }
         } else {
             T("Add a ward to start handovers. Existing handovers remain available in history.", Mu, 14, mod = Modifier.padding(top = 6.dp, bottom = 16.dp))
             Btn("Add ward") { onPickWard() }
@@ -220,83 +224,220 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun SettingsScreen(vm: QipVm, back: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf(0) }
-    val sections = listOf("Profile & shift", "Wards", "Backup & restore", "About")
-    var exportMsg by remember { mutableStateOf("") }
-    var importMsg by remember { mutableStateOf("") }
+    val sections = listOf("Profile", "Wards", "Backup", "About")
+    val roles = listOf("Doctor", "Resident", "Intern", "Nurse", "Charge nurse", "Other")
+    var name by remember(vm.profile.name) { mutableStateOf(vm.profile.name) }
+    var role by remember(vm.profile.role) { mutableStateOf(if (vm.profile.role in roles) vm.profile.role else if (vm.profile.role.isBlank()) "Doctor" else "Other") }
+    var customRole by remember(vm.profile.role) { mutableStateOf(if (vm.profile.role in roles || vm.profile.role.isBlank()) "" else vm.profile.role) }
+    var shift by remember(vm.profile.shift) { mutableStateOf(vm.profile.shift) }
+    var roleSheet by remember { mutableStateOf(false) }
+    var addWard by remember { mutableStateOf(false) }
+    var removeWard by remember { mutableStateOf<Ward?>(null) }
+    var newWardName by remember { mutableStateOf("") }
+    var newWardType by remember { mutableStateOf("ER") }
     var pass by remember { mutableStateOf("") }
     var pass2 by remember { mutableStateOf("") }
     var restorePass by remember { mutableStateOf("") }
-    var importText by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(12.dp, 10.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph("‹") { back() }
-            Column(Modifier.padding(start = 12.dp)) { T("Settings", Tx, 20, FontWeight.Bold); T("Baton · offline & on-device", Mu, 11) }
+    var msg by remember { mutableStateOf("") }
+    var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    val createBackup = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) {
+            val p = when {
+                pass.length >= 6 && pass == pass2 -> pass.also { vm.setBackupPassword(it) }
+                vm.backupHasPass -> null
+                else -> run { msg = "Enter and confirm a password (min 6) first"; return@rememberLauncherForActivityResult }
+            }
+            vm.setBackupLocation(uri, persist = true)
+            busy = true
+            scope.launch {
+                msg = vm.backupNow(uri, p)
+                if (msg == "Backup saved") { pass = ""; pass2 = "" }
+                busy = false
+            }
         }
+    }
+    val pickRestore = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { pendingRestoreUri = uri; confirmRestore = true }
+    }
+    val pickAuto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) {
+            val p = pass.takeIf { it.length >= 6 && it == pass2 } ?: run { msg = "Set and confirm a password first, then choose an auto-backup file"; return@rememberLauncherForActivityResult }
+            vm.setBackupPassword(p)
+            vm.setBackupLocation(uri, persist = true)
+            vm.setAutoBackup(true)
+            msg = if (vm.backupAuto) "Auto backup enabled" else "Could not enable auto backup"
+        }
+    }
+
+    if (roleSheet) Sheet("Role", "Choose your role. This appears on handovers and the audit log.", { roleSheet = false }) {
+        roles.forEach { r ->
+            val sel = role == r
+            Panel(click = { role = r; roleSheet = false }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    T(r, if (sel) Pr else Tx, 15, FontWeight.Bold, mod = Modifier.weight(1f))
+                    if (sel) T("✓", Pr, 18, FontWeight.Bold)
+                }
+            }
+        }
+    }
+    if (addWard) Sheet("Add ward", "Create a ward for handovers.", { addWard = false }) {
+        Field(newWardName, { newWardName = it }, "Ward name (e.g. Emergency)", Modifier.fillMaxWidth())
+        Cap("Type")
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { listOf("ER","IPD","ICU","OR","Other").forEach { t -> Pill(t, newWardType == t) { newWardType = t } } }
+        Btn("Add ward", Modifier.fillMaxWidth(), enabled = newWardName.trim().isNotBlank()) { vm.addWard(newWardName, newWardType); newWardName = ""; newWardType = "ER"; addWard = false }
+        Ghost("Cancel", Modifier.fillMaxWidth()) { addWard = false }
+    }
+    val delWard = removeWard
+    if (delWard != null) Sheet("Remove ward?", "Remove "${delWard.name}" from the list. Existing handovers will NOT be deleted and will show as "Unknown ward".", { removeWard = null }) {
+        T("This only removes the ward from the list.", Mu, 13)
+        Btn("Remove ward", Modifier.fillMaxWidth()) { vm.deleteWard(delWard); removeWard = null }
+        Ghost("Keep ward", Modifier.fillMaxWidth()) { removeWard = null }
+    }
+    if (confirmRestore && pendingRestoreUri != null) Sheet("Restore backup?", "This replaces current wards, profile, handovers, scores, tasks and audit log on this device with the backup file contents.", { confirmRestore = false; pendingRestoreUri = null }) {
+        T("Encrypted backup only. Existing data will be replaced.", CS, 13)
+        Field(restorePass, { restorePass = it }, "Backup password", Modifier.fillMaxWidth())
+        Btn(if (busy) "Restoring..." else "Restore from file", Modifier.fillMaxWidth(), enabled = !busy && restorePass.length >= 6) {
+            busy = true
+            val uri = pendingRestoreUri
+            scope.launch {
+                msg = if (uri == null) "No file selected" else vm.restoreBackupFromUri(uri, restorePass)
+                busy = false
+                if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) { restorePass = ""; confirmRestore = false; pendingRestoreUri = null }
+            }
+        }
+        Ghost("Cancel", Modifier.fillMaxWidth()) { confirmRestore = false; pendingRestoreUri = null }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Head("Baton · offline & on-device", "Settings") { Ghost("Back") { back() } }
         Seg(sections, section) { section = it }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (section) {
                 0 -> {
                     Panel {
-                        T("Profile", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Name: ${vm.profile.name.ifBlank { "—" }}", Mu, 13)
-                        T("Role: ${vm.profile.role}", Mu, 13)
-                        T("Shift: ${vm.profile.shift.label} (${vm.profile.shift.range})", Mu, 13)
+                        T("Profile & shift", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Used on handovers, acknowledgements and the audit log. Stored on this device only.", Mu, 12)
                         Spacer(Modifier.height(10.dp))
-                        T("Edit your name/role/shift from Home → tap your avatar.", Mu, 12)
+                        Field(name, { name = it }, "Your name", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Cap("Role")
+                        Row(Modifier.fillMaxWidth().clip(R14).background(S1).border(1.dp, Line, R14).tap { roleSheet = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            T(role, Tx, 15, mod = Modifier.weight(1f)); T("▾", Mu, 16)
+                        }
+                        if (role == "Other") { Spacer(Modifier.height(10.dp)); Field(customRole, { customRole = it }, "Specify role", Modifier.fillMaxWidth()) }
+                        Spacer(Modifier.height(12.dp))
+                        Cap("Default shift")
+                        Shift.values().forEach { s ->
+                            val sel = shift == s
+                            Panel(click = { shift = s }, mod = Modifier.padding(top = 8.dp).border(1.dp, if (sel) Pr else Color(0x00000000), Shapes18)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) { T("${s.label} · ${s.range}", if (sel) Pr else Tx, 15, FontWeight.Bold); T(if (s == vm.profile.shift) "Current default" else "Tap to select", Mu, 12) }
+                                    if (sel) T("✓", Pr, 20, FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Btn("Save profile", Modifier.fillMaxWidth(), enabled = name.trim().isNotBlank()) {
+                            val finalRole = if (role == "Other") customRole.trim().ifBlank { "Other" } else role
+                            vm.updateProfile(Profile(name.trim(), finalRole, shift))
+                            msg = "Profile saved"
+                        }
                     }
                 }
                 1 -> {
                     Panel {
                         T("Wards", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Manage wards from Home → tap the ward name → Add/Remove. Current: ${vm.ward?.name ?: "none"}", Mu, 13)
+                        T("Current ward: ${vm.ward?.name ?: "none"}. Removing a ward keeps handover history and shows it as "Unknown ward".", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        vm.wards.forEach { w ->
+                            val sel = vm.ward?.id == w.id
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(R14).background(if (sel) Pr.copy(alpha=.10f) else S1).border(1.dp, if (sel) Pr else Line, R14).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).tap { vm.selectWard(w) }) { T(w.name, if (sel) Pr else Tx, 15, FontWeight.Bold); T(if (sel) "${w.type} · selected" else w.type, Mu, 12) }
+                                Box(Modifier.clip(CircleShape).background(S2).tap { removeWard = w }.padding(10.dp, 6.dp)) { T("Remove", CS, 12, FontWeight.Bold) }
+                            }
+                        }
+                        if (vm.wards.isEmpty()) T("No saved wards. Add ER or another ward.", Mu, 13)
+                        Spacer(Modifier.height(10.dp))
+                        Btn("Add ward", Modifier.fillMaxWidth()) { addWard = true }
                     }
                 }
                 2 -> {
                     Panel {
-                        T("Encrypted backup (default)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Exports all wards, profile, handovers, scores, tasks and audit log into an encrypted file (AES-GCM, password). Keep your password safe.", Mu, 12)
+                        T("Encrypted file backup", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Backups are encrypted (AES-GCM, password). Files are saved/selected via Android file picker. No plain-text backup.", Mu, 12)
                         Spacer(Modifier.height(10.dp))
                         Field(pass, { pass = it }, "Backup password (min 6)", Modifier.fillMaxWidth())
                         Field(pass2, { pass2 = it }, "Confirm password", Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
-                        Btn("Export encrypted backup", Modifier.fillMaxWidth(), enabled = pass.length >= 6 && pass == pass2) {
-                            try {
-                                val data = vm.exportBackupEncrypted(pass)
-                                copyText(ctx, "Baton backup", data)
-                                val today = java.time.LocalDate.now().toString()
-                                shareTextFile(ctx, "baton-backup-$today.txt", "text/plain", data)
-                                exportMsg = "Backup exported (copied + shared). Password required to restore."
-                                pass = ""; pass2 = ""
-                            } catch (e: Exception) {
-                                exportMsg = e.message ?: "Export failed"
+                        val passReady = (pass.length >= 6 && pass == pass2) || (pass.isBlank() && pass2.isBlank() && vm.backupHasPass)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Btn(if (busy) "Working..." else "Backup now", Modifier.weight(1f), enabled = !busy && passReady) {
+                                if (pass.length >= 6 && pass == pass2) vm.setBackupPassword(pass)
+                                val name = "baton-backup-${java.time.LocalDate.now()}.batonbak"
+                                createBackup.launch(name)
                             }
+                            Ghost("Restore from file", Modifier.weight(1f)) { if (!busy) pickRestore.launch(arrayOf("*/*")) }
                         }
-                        if (exportMsg.isNotBlank()) T(exportMsg, CA, 12)
+                        if (!vm.backupHasPass) T("Password is required for encrypted backup.", Mu, 11)
                         Spacer(Modifier.height(12.dp))
                         Divider(color = Line); Spacer(Modifier.height(12.dp))
-                        T("Restore from encrypted backup", Tx, 14, FontWeight.Bold)
-                        Field(restorePass, { restorePass = it }, "Password for restore", Modifier.fillMaxWidth())
-                        Field(importText, { importText = it }, "Paste backup text", Modifier.fillMaxWidth(), single = false, min = 4)
+                        T("Auto backup", Tx, 15, FontWeight.Bold)
+                        T("When enabled, Baton saves an encrypted backup to the selected file after changes (debounced). Requires a saved password on this device.", Mu, 12)
                         Spacer(Modifier.height(8.dp))
-                        Btn("Restore", Modifier.fillMaxWidth(), enabled = restorePass.length >= 6 && importText.isNotBlank()) {
-                            importMsg = vm.importBackupEncrypted(importText, restorePass)
-                            if (!importMsg.startsWith("Restore failed") && !importMsg.startsWith("Invalid")) {
-                                restorePass = ""; importText = ""
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { T(if (vm.backupAuto) "Auto backup is ON" else "Auto backup is OFF", if (vm.backupAuto) CA else Mu, 13, FontWeight.Bold); T(vm.backupUri?.let { "File selected" } ?: "No backup file selected", Mu, 11) }
+                            Switch(vm.backupAuto, {
+                                if (it) {
+                                    when {
+                                        vm.backupUri != null && vm.backupHasPass -> { vm.setAutoBackup(true); msg = "Auto backup enabled" }
+                                        vm.backupUri != null && pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); vm.setAutoBackup(true); msg = "Auto backup enabled" }
+                                        pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); pickAuto.launch("baton-auto-backup.batonbak") }
+                                        vm.backupHasPass -> { pickAuto.launch("baton-auto-backup.batonbak") }
+                                        else -> msg = "Enter and confirm a password first, then turn on auto backup."
+                                    }
+                                } else { vm.setAutoBackup(false); msg = "Auto backup off" }
+                            })
+                        }
+                        if (vm.backupUri != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Ghost("Change file", Modifier.weight(1f)) {
+                                when {
+                                    pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); pickAuto.launch("baton-auto-backup.batonbak") }
+                                    vm.backupHasPass -> pickAuto.launch("baton-auto-backup.batonbak")
+                                    else -> msg = "Enter and confirm password to choose a new backup file."
+                                }
+                            }
+                                Ghost("Remove file", Modifier.weight(1f), danger = true) { vm.clearBackupLocation(); msg = "Backup file removed" }
                             }
                         }
-                        if (importMsg.isNotBlank()) T(importMsg, if (importMsg.startsWith("Restore failed") || importMsg.startsWith("Invalid")) CS else CA, 12)
+                        Spacer(Modifier.height(8.dp))
+                        T("Last backup: ${if (vm.backupLast > 0L) fmtFull(vm.backupLast) else "never"}", Mu, 12)
+                        T(if (vm.backupHasPass) "Backup password saved on this device for auto/manual backup." else "No backup password saved on this device.", Mu, 11)
+                        vm.backupError?.let { T(it, CS, 12) }
+                        if (vm.backupHasPass) { Spacer(Modifier.height(8.dp)); Ghost("Forget saved password", danger = true) { vm.clearBackupPassword(); vm.setAutoBackup(false); msg = "Saved backup password removed (auto backup disabled)" } }
                     }
                 }
                 else -> {
                     Panel {
                         T("About", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
                         T("Baton (QIP / SBAR). Offline, on-device. Communication/QIP aid, not a medical record.", Mu, 13)
-                        Spacer(Modifier.height(6.dp))
-                        T("Version: 0.3.0 (see app/build.gradle.kts)", Mu, 12)
+                        Spacer(Modifier.height(8.dp))
+                        val ver = ctx.packageManager.runCatching { getPackageInfo(ctx.packageName, 0).versionName ?: "0.3.2" }.getOrDefault("0.3.2")
+                        T("Version: $ver", Mu, 12)
+                    }
+                    Panel {
+                        T("Data & exports", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Reports and audit logs can be exported from the Report tab. Encrypted backups include wards, profile, handovers, scores, tasks and audit log.", Mu, 12)
                     }
                 }
             }
+            if (msg.isNotBlank()) T(msg, if (msg.contains("failed", true) || msg.contains("wrong", true) || msg.contains("Invalid", true) || msg.contains("Could not", true)) CS else CA, 12)
             T("Tip: you can also edit your profile from the Home avatar.", Mu, 11)
         }
     }

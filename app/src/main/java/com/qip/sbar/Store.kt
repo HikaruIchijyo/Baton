@@ -2,6 +2,7 @@ package com.qip.sbar
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
@@ -66,6 +67,19 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     val log: StateFlow<List<LogEntry>> = dao.observeLog()
         .map { l -> l.map { LogEntry(it.ts, it.text, it.hash) } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    var backupAuto by mutableStateOf(prefs.getBoolean("backup_auto", false))
+        private set
+    var backupUri by mutableStateOf(prefs.getString("backup_uri", null))
+        private set
+    var backupLast by mutableStateOf(prefs.getLong("backup_last", 0L))
+        private set
+    var backupError by mutableStateOf<String?>(prefs.getString("backup_error", null))
+        private set
+    var backupHasPass by mutableStateOf(!prefs.getString("backup_pass", null).isNullOrBlank())
+        private set
+    private var autoBackupJob: Job? = null
+    @Volatile private var restoring = false
+
     val me: String get() = profile.name.trim().ifBlank { "Unnamed" }
     val meLabel: String get() = profile.role.trim().let { r -> if (r.isBlank()) me else "$r $me" }
 
@@ -121,7 +135,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         wards.firstOrNull { it.name.equals(n, true) || it.id.equals(n, true) }?.let { selectWard(it); return it }
         val w = Ward(n.uppercase().replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').ifBlank { n }, n, type)
         wards.add(w); bg { dao.putWard(WardRow(w.id, w.name, w.type)) }
-        note("Ward added: ${w.name} (${w.type})"); selectWard(w); return w
+        note("Ward added: ${w.name} (${w.type})"); selectWard(w); scheduleAutoBackup(); return w
     }
     fun deleteWard(w: Ward) {
         wards.removeAll { it.id == w.id }
@@ -131,11 +145,13 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             ward?.let { prefs.edit().putString("ward", it.id).apply() } ?: prefs.edit().remove("ward").apply()
         }
         note("Ward removed from list: ${w.name} (${w.type})")
+        scheduleAutoBackup()
     }
     fun updateProfile(p: Profile) {
         profile = p; shift = p.shift
         bg { dao.putProfile(ProfileRow(1, p.name, p.role, p.shift.name)) }
         note("Profile set to $meLabel on ${p.shift.label} shift")
+        scheduleAutoBackup()
     }
 
     // ---- append-only, hash-chained audit log ----
@@ -154,6 +170,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val out = h.copy(version = maxOf(old?.version ?: 0, ex?.version ?: 0, h.version) + (if (isNew) 0 else 1))
         bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(out.toRow()) }
         note(if (isNew) "Bed ${h.bed} created by $me" else "Bed ${h.bed} edited v${out.version} by $me")
+        scheduleAutoBackup()
         return true
     }
 
@@ -166,6 +183,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         shift = h.shift; ward = wards.firstOrNull { it.id == h.ward } ?: ward
         runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { goToDate(it) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v${given.version}")
+        scheduleAutoBackup()
         return null
     }
 
@@ -179,6 +197,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         )
         bg { dao.put(rcv.toRow()) }
         note("Bed ${h.bed} received by $meLabel, read-back=$readBack")
+        scheduleAutoBackup()
     }
     fun acknowledgeAll(readBack: Boolean) { inbox.toList().forEach { acknowledge(it, readBack) } }
 
@@ -188,6 +207,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val out = cur.copy(tasks = cur.tasks.map { if (it.id == t.id) it.copy(done = done) else it }, version = cur.version + 1)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} task '${t.text.take(28)}' ${if (done) "done" else "reopened"} by $me")
+        scheduleAutoBackup()
     }
 
     fun addScore(h: Handover, s: ScoreEntry) {
@@ -195,6 +215,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val out = cur.copy(scores = cur.scores + s, version = cur.version + 1)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} score added: ${s.label} ${s.value} by $me")
+        scheduleAutoBackup()
     }
     fun removeScore(h: Handover, id: String) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
@@ -202,12 +223,14 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val out = cur.copy(scores = cur.scores.filter { it.id != id }, version = cur.version + 1)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} score removed: ${removed.label} by $me")
+        scheduleAutoBackup()
     }
 
     fun delete(h: Handover) {
         inbox.removeAll { it.id == h.id }; conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }; savePending()
         bg { dao.deleteHandover(h.id) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) deleted by $me")
+        scheduleAutoBackup()
     }
 
     fun resolve(pair: Pair<Handover, Handover>, keep: Handover) {
@@ -215,6 +238,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val merged = keep.copy(version = maxOf(pair.first.version, pair.second.version) + 1)
         bg { dao.put(merged.toRow()) }
         note("Conflict Bed ${keep.bed} resolved by $me (kept v${keep.version})")
+        scheduleAutoBackup()
     }
 
     /** Copy unfinished tasks from the latest EARLIER handover of the same ward+bed into this draft. */
@@ -276,6 +300,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             }
         }
         savePending(); note("Imported payload: $n new, $merged updated")
+        if (n > 0 || merged > 0) scheduleAutoBackup()
         when { n == 0 && merged == 0 && conflicts.isEmpty() -> "Nothing new to import"; n == 0 && merged == 0 -> "Conflicts need review"; else -> "Imported $n new, $merged updated" }
     } catch (_: Exception) { "Invalid payload" }
 
@@ -319,7 +344,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    fun importBackupEncrypted(encoded: String, password: String): String {
+    suspend fun importBackupEncrypted(encoded: String, password: String): String {
         return try {
             val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
             if (bytes.size < 6 + 1 + 16 + 12 + 16) return "Invalid backup file"
@@ -335,33 +360,121 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             val plain = cipher.doFinal(ct)
             val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
             applyBackup(file)
-            "Backup restored (encrypted)"
+            "Backup restored"
         } catch (_: Exception) {
             "Restore failed: wrong password or corrupted backup"
         }
     }
 
-    private fun applyBackup(file: BackupFile) {
-        bg {
+    private suspend fun applyBackup(file: BackupFile) {
+        withContext(io) {
+            dao.clearHandovers()
+            dao.clearLog()
+            dao.clearWards()
+            dao.clearPending()
             file.wards.forEach { w -> dao.putWard(WardRow(w.id, w.name, w.type)) }
             dao.putProfile(ProfileRow(1, file.profile.name, file.profile.role, file.profile.shift.name))
             dao.putAll(file.handovers.map { it.toRow() })
             file.log.forEach { e -> dao.addLog(LogRow(ts = e.ts, text = e.text, hash = e.hash)) }
-        }
-        viewModelScope.launch {
-            delay(800)
-            withContext(io) {
-                val w = dao.wards()
-                val p = dao.profile()
-                withContext(Dispatchers.Main) {
-                    wards.clear()
-                    wards.addAll(w.map { Ward(it.id, it.name, it.type) })
-                    ward = wards.firstOrNull { it.id == prefs.getString("ward", null) } ?: wards.firstOrNull()
-                    if (p != null) profile = Profile(p.name, p.role, runCatching { Shift.valueOf(p.shift) }.getOrDefault(Shift.DAY))
-                }
+            val w = dao.wards()
+            val p = dao.profile()
+            withContext(Dispatchers.Main) {
+                wards.clear()
+                wards.addAll(w.map { Ward(it.id, it.name, it.type) })
+                ward = wards.firstOrNull { it.id == prefs.getString("ward", null) } ?: wards.firstOrNull()
+                if (p != null) profile = Profile(p.name, p.role, runCatching { Shift.valueOf(p.shift) }.getOrDefault(Shift.DAY))
+                inbox.clear(); conflicts.clear()
             }
         }
         note("Backup restored from encrypted file")
+    }
+
+    // ---- file backup (encrypted, SAF) ----
+    private fun prefsSave() = prefs.edit()
+        .putBoolean("backup_auto", backupAuto)
+        .putString("backup_uri", backupUri)
+        .putLong("backup_last", backupLast)
+        .putString("backup_error", backupError)
+        .apply()
+
+    private fun backupPassword(): String? = prefs.getString("backup_pass", null)?.takeIf { it.isNotBlank() }
+    fun setBackupPassword(pass: String) {
+        prefs.edit().putString("backup_pass", pass).apply(); backupHasPass = true; backupError = null; prefsSave()
+    }
+    fun clearBackupPassword() {
+        prefs.edit().remove("backup_pass").apply(); backupHasPass = false
+    }
+
+    fun setBackupLocation(uri: Uri, persist: Boolean = false) {
+        if (persist) {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+        }
+        backupUri = uri.toString(); backupError = null; prefsSave()
+    }
+    fun clearBackupLocation() {
+        backupUri = null; backupAuto = false; backupError = null; prefsSave()
+    }
+    fun setAutoBackup(enabled: Boolean) {
+        backupAuto = enabled && backupUri != null && backupHasPass
+        backupError = null; prefsSave()
+        if (backupAuto) scheduleAutoBackup(immediate = true)
+    }
+
+    fun scheduleAutoBackup(immediate: Boolean = false) {
+        if (!backupAuto || restoring) return
+        val uri = backupUri ?: return
+        val pass = backupPassword() ?: return
+        autoBackupJob?.cancel()
+        autoBackupJob = viewModelScope.launch(io) {
+            if (!immediate) delay(2000)
+            val result = runCatching { writeBackupToUri(Uri.parse(uri), pass) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess {
+                    backupLast = System.currentTimeMillis(); backupError = null; prefsSave()
+                }.onFailure {
+                    backupError = it.message ?: "Auto backup failed"; prefsSave()
+                }
+            }
+        }
+    }
+
+    suspend fun backupNow(uri: Uri? = backupUri?.let { Uri.parse(it) }, password: String? = backupPassword()): String = withContext(io) {
+        val u = uri ?: return@withContext "Choose a backup file first"
+        val p = password ?: return@withContext "Set a backup password first"
+        runCatching {
+            writeBackupToUri(u, p)
+            withContext(Dispatchers.Main) { backupLast = System.currentTimeMillis(); backupError = null; prefsSave() }
+            "Backup saved"
+        }.getOrElse {
+            val msg = it.message ?: "Backup failed"
+            withContext(Dispatchers.Main) { backupError = msg; prefsSave() }
+            "Backup failed: $msg"
+        }
+    }
+
+    private fun writeBackupToUri(uri: Uri, password: String) {
+        val data = exportBackupEncrypted(password)
+        ctx.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(data) }
+            ?: ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(data) }
+            ?: error("Cannot open backup file")
+    }
+
+    suspend fun restoreBackupFromUri(uri: Uri, password: String): String = withContext(io) {
+        runCatching {
+            restoring = true
+            val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
+            val msg = importBackupEncrypted(text, password)
+            withContext(Dispatchers.Main) {
+                if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) {
+                    backupError = null; prefsSave()
+                } else {
+                    backupError = msg; prefsSave()
+                }
+            }
+            msg
+        }.getOrElse { e -> val msg = "Restore failed: ${e.message ?: "unknown error"}"; withContext(Dispatchers.Main) { backupError = msg; prefsSave() }; msg }.also { restoring = false }
     }
 
     // ---- export ----

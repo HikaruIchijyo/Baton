@@ -37,6 +37,9 @@ data class HandoverRow(
     @Query("SELECT * FROM pending") suspend fun pending(): List<PendingRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putPending(p: PendingRow)
     @Query("DELETE FROM pending") suspend fun clearPending()
+    @Query("DELETE FROM handovers") suspend fun clearHandovers()
+    @Query("DELETE FROM log") suspend fun clearLog()
+    @Query("DELETE FROM wards") suspend fun clearWards()
 }
 
 @Database(entities = [HandoverRow::class, LogRow::class, WardRow::class, ProfileRow::class, PendingRow::class], version = 2, exportSchema = false)
