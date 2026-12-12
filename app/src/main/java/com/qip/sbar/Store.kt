@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -39,10 +40,15 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     private val dao = BatonDb.get(app).dao()
     private val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher() // one writer = ordered writes
     private val prefs = app.getSharedPreferences("baton", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
     private val ser = ListSerializer(Handover.serializer())
     private val flags = Base64.NO_WRAP or Base64.URL_SAFE
     private fun bg(block: suspend () -> Unit) { viewModelScope.launch(io) { try { block() } catch (_: Exception) { } } }
+    val deviceId: String = prefs.getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
+    private fun nowMs() = System.currentTimeMillis()
+    private fun touch(h: Handover) = h.copy(updatedAt = nowMs(), updatedBy = meLabel, version = if (h.updatedAt == 0L) h.version else h.version)
+    private fun touch(c: QipCycle) = c.copy(updatedAt = nowMs())
+    private fun touch(t: ChecklistTemplate) = t.copy(updatedAt = nowMs())
 
     var ready by mutableStateOf(false)
         private set
@@ -57,6 +63,14 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     val wards = mutableStateListOf<Ward>()
     val inbox = mutableStateListOf<Handover>()
     val conflicts = mutableStateListOf<Pair<Handover, Handover>>()
+    var pendingSyncPayload by mutableStateOf<String?>(null)
+    var pendingSyncFrom by mutableStateOf<String?>(null)
+    fun queueIncomingSync(payload: String, from: String? = null) {
+        viewModelScope.launch(Dispatchers.Main) {
+            pendingSyncPayload = payload
+            pendingSyncFrom = from
+        }
+    }
 
     private val dateKey = MutableStateFlow(date.toString())
     /** Only the selected day is observed by the UI. */
@@ -150,7 +164,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     fun deleteWard(w: Ward) {
         wards.removeAll { it.id == w.id }
-        bg { dao.deleteWard(w.id) }
+        bg { dao.deleteWard(w.id); markTombstone("ward", w.id) }
         if (ward?.id == w.id) {
             ward = wards.firstOrNull()
             ward?.let { prefs.edit().putString("ward", it.id).apply() } ?: prefs.edit().remove("ward").apply()
@@ -172,14 +186,19 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(6)
 
+    private suspend fun markTombstone(type: String, id: String) {
+        dao.putTombstone(Tombstone(id = id, type = type, deletedAt = nowMs(), by = meLabel).toRow())
+    }
+    fun markTombstoneBg(type: String, id: String) { bg { markTombstone(type, id) } }
+
     // ---- handover lifecycle ----
     fun save(h: Handover, originalId: String = h.id): Boolean {
         if (h.bed.isBlank() || h.ward.isBlank()) return false
         val cur = all.value
         val old = cur.firstOrNull { it.id == originalId }; val ex = cur.firstOrNull { it.id == h.id }
         val isNew = old == null && ex == null
-        val out = h.copy(version = maxOf(old?.version ?: 0, ex?.version ?: 0, h.version) + (if (isNew) 0 else 1))
-        bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(out.toRow()) }
+        val out = h.copy(version = maxOf(old?.version ?: 0, ex?.version ?: 0, h.version) + (if (isNew) 0 else 1), updatedAt = nowMs(), updatedBy = meLabel)
+        bg { if (originalId != h.id) { dao.deleteHandover(originalId); markTombstone("handover", originalId) }; dao.put(out.toRow()) }
         note(if (isNew) "Bed ${h.bed} created by $me" else "Bed ${h.bed} edited v${out.version} by $me")
         scheduleAutoBackup()
         return true
@@ -189,8 +208,8 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         h.canGive()?.let { return it }
         val cur = all.value
         val base = maxOf(cur.firstOrNull { it.id == originalId }?.version ?: 0, cur.firstOrNull { it.id == h.id }?.version ?: 0, h.version)
-        val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = base + 1)
-        bg { if (originalId != h.id) dao.deleteHandover(originalId); dao.put(given.toRow()) }
+        val given = h.copy(status = Status.GIVEN, givenBy = meLabel, givenAt = System.currentTimeMillis(), version = base + 1, updatedAt = nowMs(), updatedBy = meLabel)
+        bg { if (originalId != h.id) { dao.deleteHandover(originalId); markTombstone("handover", originalId) }; dao.put(given.toRow()) }
         shift = h.shift; ward = wards.firstOrNull { it.id == h.ward } ?: ward
         runCatching { LocalDate.parse(h.date) }.getOrNull()?.let { goToDate(it) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) given by $meLabel v${given.version}")
@@ -204,7 +223,8 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val rcv = base.copy(
             status = Status.RECEIVED, receivedBy = meLabel, readBack = readBack,
             givenBy = base.givenBy ?: h.givenBy, givenAt = base.givenAt ?: h.givenAt,
-            version = maxOf(base.version, h.version) + 1 // bump so the giver accepts the receipt instead of flagging a conflict
+            version = maxOf(base.version, h.version) + 1, // bump so the giver accepts the receipt instead of flagging a conflict
+            updatedAt = nowMs(), updatedBy = meLabel
         )
         bg { dao.put(rcv.toRow()) }
         note("Bed ${h.bed} received by $meLabel, read-back=$readBack")
@@ -215,7 +235,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     fun toggle(h: Handover, t: Task) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
         val done = !t.done
-        val out = cur.copy(tasks = cur.tasks.map { if (it.id == t.id) it.copy(done = done) else it }, version = cur.version + 1)
+        val out = cur.copy(tasks = cur.tasks.map { if (it.id == t.id) it.copy(done = done) else it }, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} task '${t.text.take(28)}' ${if (done) "done" else "reopened"} by $me")
         scheduleAutoBackup()
@@ -223,7 +243,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     fun addScore(h: Handover, s: ScoreEntry) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
-        val out = cur.copy(scores = cur.scores + s, version = cur.version + 1)
+        val out = cur.copy(scores = cur.scores + s, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} score added: ${s.label} ${s.value} by $me")
         scheduleAutoBackup()
@@ -231,7 +251,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     fun removeScore(h: Handover, id: String) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
         val removed = cur.scores.firstOrNull { it.id == id } ?: return
-        val out = cur.copy(scores = cur.scores.filter { it.id != id }, version = cur.version + 1)
+        val out = cur.copy(scores = cur.scores.filter { it.id != id }, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} score removed: ${removed.label} by $me")
         scheduleAutoBackup()
@@ -239,14 +259,14 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     fun addVital(h: Handover, v: VitalEntry) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
-        val out = cur.copy(vitals = (cur.vitals + v).sortedByDescending { it.at }, version = cur.version + 1)
+        val out = cur.copy(vitals = (cur.vitals + v).sortedByDescending { it.at }, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} vitals recorded by $me")
         scheduleAutoBackup()
     }
     fun removeVital(h: Handover, id: String) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
-        val out = cur.copy(vitals = cur.vitals.filter { it.id != id }, version = cur.version + 1)
+        val out = cur.copy(vitals = cur.vitals.filter { it.id != id }, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} vitals entry removed by $me")
         scheduleAutoBackup()
@@ -254,39 +274,41 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     fun setAcuity(h: Handover, acuity: Acuity?) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
-        val out = cur.copy(acuity = acuity, version = cur.version + 1)
+        val out = cur.copy(acuity = acuity, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} acuity set to ${acuity?.name ?: "auto"} by $me")
         scheduleAutoBackup()
     }
     fun archive(h: Handover, archived: Boolean) {
         val cur = all.value.firstOrNull { it.id == h.id } ?: return
-        val out = cur.copy(archived = archived, archivedAt = if (archived) System.currentTimeMillis() else null, version = cur.version + 1)
+        val out = cur.copy(archived = archived, archivedAt = if (archived) System.currentTimeMillis() else null, version = cur.version + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(out.toRow()) }
         note("Bed ${h.bed} ${if (archived) "archived/discharged" else "restored to active"} by $me")
         scheduleAutoBackup()
     }
 
     fun saveCycle(c: QipCycle) {
-        bg { dao.putCycle(c.toRow()) }
+        val out = c.copy(updatedAt = nowMs())
+        bg { dao.putCycle(out.toRow()) }
         note("QIP cycle saved: ${c.title}")
         scheduleAutoBackup()
     }
     fun deleteCycle(id: String) {
         val c = cycles.value.firstOrNull { it.id == id }
-        bg { dao.deleteCycle(id) }
+        bg { dao.deleteCycle(id); markTombstone("cycle", id) }
         note("QIP cycle deleted: ${c?.title ?: id}")
         scheduleAutoBackup()
     }
 
     fun saveTemplate(t: ChecklistTemplate) {
-        bg { dao.putTemplate(t.toRow()) }
+        val out = t.copy(updatedAt = nowMs())
+        bg { dao.putTemplate(out.toRow()) }
         note("Checklist template saved: ${t.name}")
         scheduleAutoBackup()
     }
     fun deleteTemplate(id: String) {
         val t = templates.value.firstOrNull { it.id == id }
-        bg { dao.deleteTemplate(id) }
+        bg { dao.deleteTemplate(id); markTombstone("template", id) }
         note("Checklist template deleted: ${t?.name ?: id}")
         scheduleAutoBackup()
     }
@@ -322,7 +344,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val targets = all.value.filter { it.ward == fromWardId }
         if (targets.isEmpty()) return
         bg {
-            targets.forEach { h -> dao.put(h.copy(ward = toWardId, version = h.version + 1).toRow()) }
+            targets.forEach { h -> dao.put(h.copy(ward = toWardId, version = h.version + 1, updatedAt = nowMs(), updatedBy = meLabel).toRow()) }
         }
         note("Reassigned ${targets.size} handover(s) from unknown ward to ${wardLabel(toWardId)}")
         scheduleAutoBackup()
@@ -338,14 +360,14 @@ class QipVm(app: Application) : AndroidViewModel(app) {
 
     fun delete(h: Handover) {
         inbox.removeAll { it.id == h.id }; conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }; savePending()
-        bg { dao.deleteHandover(h.id) }
+        bg { dao.deleteHandover(h.id); markTombstone("handover", h.id) }
         note("Bed ${h.bed} (${h.ward} ${h.shift.label}) deleted by $me")
         scheduleAutoBackup()
     }
 
     fun resolve(pair: Pair<Handover, Handover>, keep: Handover) {
         conflicts.removeAll { it.first.id == pair.first.id && it.second.id == pair.second.id }; savePending()
-        val merged = keep.copy(version = maxOf(pair.first.version, pair.second.version) + 1)
+        val merged = keep.copy(version = maxOf(pair.first.version, pair.second.version) + 1, updatedAt = nowMs(), updatedBy = meLabel)
         bg { dao.put(merged.toRow()) }
         note("Conflict Bed ${keep.bed} resolved by $me (kept v${keep.version})")
         scheduleAutoBackup()
@@ -390,21 +412,259 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     fun frames(p: String, n: Int = 700): List<String> = p.chunked(n).let { c -> if (c.isEmpty()) listOf("") else c.mapIndexed { i, d -> "QIP1:$i:${c.size}:$d" } }
 
+    // ---- Device sync (encrypted payload, preview/apply, tombstones) ----
+    @Serializable data class SyncReport(var handoversAdded:Int=0, var handoversUpdated:Int=0, var handoversDeleted:Int=0, var wardsAdded:Int=0, var wardsUpdated:Int=0, var wardsDeleted:Int=0, var cyclesAdded:Int=0, var cyclesUpdated:Int=0, var cyclesDeleted:Int=0, var templatesAdded:Int=0, var templatesUpdated:Int=0, var templatesDeleted:Int=0, var logsAdded:Int=0, var conflicts:Int=0, var skipped:Int=0) {
+        fun total() = handoversAdded+handoversUpdated+handoversDeleted+wardsAdded+wardsUpdated+wardsDeleted+cyclesAdded+cyclesUpdated+cyclesDeleted+templatesAdded+templatesUpdated+templatesDeleted+logsAdded+conflicts
+        fun summary(): String = "handovers +$handoversAdded ~$handoversUpdated -$handoversDeleted, wards +$wardsAdded ~$wardsUpdated -$wardsDeleted, cycles +$cyclesAdded ~$cyclesUpdated -$cyclesDeleted, templates +$templatesAdded ~$templatesUpdated -$templatesDeleted, audit +$logsAdded, conflicts $conflicts"
+    }
+    @Serializable data class SyncPreview(val deviceName:String="", val sentAt:Long=0L, val counts:Map<String,Int> = emptyMap(), val report:SyncReport = SyncReport())
+
+    suspend fun buildSyncPayload(includeProfile: Boolean = false, includeLogs: Boolean = true): String = withContext(io) {
+        val tomb = dao.tombstonesNow().map { it.toModel() }
+        val p = SyncPayload(
+            deviceId = deviceId,
+            deviceName = meLabel,
+            sentAt = nowMs(),
+            wards = dao.wards().map { Ward(it.id, it.name, it.type) },
+            handovers = dao.allHandoversNow().map { it.toModel() },
+            cycles = dao.cyclesNow().map { it.toModel() },
+            templates = dao.templatesNow().map { it.toModel() },
+            log = if (includeLogs) dao.logNow().map { LogEntry(it.ts, it.text, it.hash) } else emptyList(),
+            tombstones = tomb,
+            profile = if (includeProfile) profile else null
+        )
+        encodeSyncPayload(p)
+    }
+
+    private fun encodeSyncPayload(p: SyncPayload): String {
+        val plain = json.encodeToString(SyncPayload.serializer(), p).toByteArray(Charsets.UTF_8)
+        // Encrypt with deviceId-derived key embedded? No - use a fixed sync envelope with random key wrapped by passphrase-less local transport marker.
+        // For Nearby/LAN local sync we still encrypt payload at rest-in-transit as AES-GCM with a per-payload random key encoded in envelope (transport is local; this avoids plaintext QR/Nearby blobs).
+        val keyBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plain)
+        val env = ByteArrayOutputStream()
+        env.write("BATONSYNC1".toByteArray(Charsets.UTF_8))
+        env.write(byteArrayOf(1)) // version
+        env.write(iv)
+        env.write(keyBytes)
+        env.write(ct)
+        val b64 = Base64.encodeToString(env.toByteArray(), flags)
+        return "BSYNC1:$b64"
+    }
+
+    private fun decodeSyncPayload(raw: String): SyncPayload {
+        val s = raw.trim()
+        val b64 = when {
+            s.startsWith("BSYNC1:") -> s.removePrefix("BSYNC1:")
+            else -> s
+        }
+        val bytes = Base64.decode(b64, flags)
+        val header = bytes.copyOfRange(0, 10).toString(Charsets.UTF_8)
+        if (header != "BATONSYNC1") error("Not a Baton sync payload")
+        val ver = bytes[10].toInt()
+        if (ver != 1) error("Unsupported sync payload version")
+        val iv = bytes.copyOfRange(11, 23)
+        val key = bytes.copyOfRange(23, 55)
+        val ct = bytes.copyOfRange(55, bytes.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ct)
+        // Try sync payload first; fallback to legacy handover list payload wrapped as sync
+        return runCatching { json.decodeFromString(SyncPayload.serializer(), plain.toString(Charsets.UTF_8)) }.getOrElse {
+            // legacy list?
+            val list = runCatching { json.decodeFromString(ser, plain.toString(Charsets.UTF_8)) }.getOrNull()
+            if (list != null) SyncPayload(handovers = list, meta = mapOf("app" to "Baton", "kind" to "handover-list", "v" to "1"))
+            else throw it
+        }
+    }
+
+    fun isSyncPayload(p: String): Boolean = p.trim().startsWith("BSYNC1:")
+    fun isHandoverPayload(p: String): Boolean = p.trim().startsWith("QIP1:") || (!p.trim().startsWith("BSYNC1:") && p.trim().isNotBlank())
+
+    suspend fun previewSyncPayload(raw: String): SyncPreview = withContext(io) {
+        val p = decodeSyncPayload(normalizeIncomingPayload(raw))
+        val rep = dryRunSync(p)
+        SyncPreview(deviceName = p.deviceName, sentAt = p.sentAt, counts = mapOf("wards" to p.wards.size, "handovers" to p.handovers.size, "cycles" to p.cycles.size, "templates" to p.templates.size, "logs" to p.log.size, "tombstones" to p.tombstones.size), report = rep)
+    }
+
+    private suspend fun dryRunSync(p: SyncPayload): SyncReport = withContext(io) {
+        val r = SyncReport()
+        val tomb = dao.tombstonesNow().map { it.toModel() }.associateBy { "${it.type}|${it.id}" }.toMutableMap()
+        p.tombstones.forEach { t -> val k = "${t.type}|${t.id}"; val ex = tomb[k]; if (ex == null || t.deletedAt > ex.deletedAt) tomb[k] = t }
+        val curH = dao.allHandoversNow().map { it.toModel() }.associateBy { it.id }
+        val curC = dao.cyclesNow().map { it.toModel() }.associateBy { it.id }
+        val curT = dao.templatesNow().map { it.toModel() }.associateBy { it.id }
+        val curW = dao.wards().map { it.id }.toSet()
+        val curLog = dao.logNow().map { "${it.ts}|${it.hash}|${it.text}" }.toSet()
+        p.wards.forEach { w -> val del=tomb["ward|${w.id}"]; if (del!=null) return@forEach; val exW = dao.wards().firstOrNull{it.id==w.id}; if (exW==null) r.wardsAdded++ else if (exW.name!=w.name || exW.type!=w.type) r.wardsUpdated++ }
+        p.handovers.forEach { h ->
+            val del = tomb["handover|${h.id}"]; if (del != null && del.deletedAt >= (h.updatedAt.takeIf { it>0 } ?: 0L)) return@forEach
+            val ex = curH[h.id]
+            if (ex == null) { r.handoversAdded++; return@forEach }
+            when (compareHandover(h, ex)) { 1 -> r.handoversUpdated++; -1 -> r.skipped++; else -> if (h != ex) r.conflicts++ else r.skipped++ }
+        }
+        p.cycles.forEach { c ->
+            val del = tomb["cycle|${c.id}"]; if (del != null && del.deletedAt >= c.updatedAt) return@forEach
+            val ex = curC[c.id]
+            if (ex == null) { r.cyclesAdded++; return@forEach }
+            when (compareStamp(c.updatedAt, c.createdAt, ex.updatedAt, ex.createdAt)) { 1 -> r.cyclesUpdated++; -1 -> r.skipped++; else -> if (c != ex) r.cyclesUpdated++ else r.skipped++ }
+        }
+        p.templates.forEach { t ->
+            val del = tomb["template|${t.id}"]; if (del != null && del.deletedAt >= t.updatedAt) return@forEach
+            val ex = curT[t.id]
+            if (ex == null) { r.templatesAdded++; return@forEach }
+            when (compareStamp(t.updatedAt, 0L, ex.updatedAt, 0L)) { 1 -> r.templatesUpdated++; -1 -> r.skipped++; else -> if (t != ex) r.templatesUpdated++ else r.skipped++ }
+        }
+        p.log.forEach { e -> if ("${e.ts}|${e.hash}|${e.text}" !in curLog) r.logsAdded++ }
+        tomb.values.forEach { t ->
+            when (t.type) {
+                "handover" -> if (t.id in curH && t.deletedAt >= (curH[t.id]?.updatedAt ?: 0L)) r.handoversDeleted++
+                "cycle" -> if (t.id in curC && t.deletedAt >= (curC[t.id]?.updatedAt ?: 0L)) r.cyclesDeleted++
+                "template" -> if (t.id in curT && t.deletedAt >= (curT[t.id]?.updatedAt ?: 0L)) r.templatesDeleted++
+                "ward" -> if (t.id in curW) r.wardsDeleted++
+            }
+        }
+        r
+    }
+
+    private fun compareStamp(aUpd:Long,aCreate:Long,bUpd:Long,bCreate:Long): Int {
+        val aa = if (aUpd>0) aUpd else aCreate
+        val bb = if (bUpd>0) bUpd else bCreate
+        return when { aa>bb -> 1; aa<bb -> -1; else -> 0 }
+    }
+    private fun compareHandover(incoming:Handover, existing:Handover): Int {
+        if (incoming == existing) return 0
+        if (incoming.version != existing.version) return if (incoming.version > existing.version) 1 else -1
+        val byTime = compareStamp(incoming.updatedAt, incoming.givenAt ?: 0L, existing.updatedAt, existing.givenAt ?: 0L)
+        if (byTime != 0) return byTime
+        if (incoming.status.ordinal != existing.status.ordinal) return if (incoming.status.ordinal > existing.status.ordinal) 1 else -1
+        return 0 // true conflict / equal rank different content
+    }
+
+    private fun normalizeIncomingPayload(raw: String): String {
+        val s = raw.trim()
+        if (s.startsWith("BSYNC1:") || s.startsWith("QIP1:")) return s
+        // raw base64 gzip handover list legacy
+        return s
+    }
+
+    suspend fun applySyncPayload(raw: String): String = withContext(io) {
+        val normalized = normalizeIncomingPayload(raw)
+        if (!isSyncPayload(normalized)) {
+            // legacy handover payload
+            return@withContext withContext(Dispatchers.Main) { import(normalized) }
+        }
+        val p = decodeSyncPayload(normalized)
+        val r = SyncReport()
+        val curTombs = dao.tombstonesNow().map { it.toModel() }.associateBy { "${it.type}|${it.id}" }.toMutableMap()
+        fun newerTomb(t:Tombstone): Boolean { val k="${t.type}|${t.id}"; val ex=curTombs[k]; return ex == null || t.deletedAt >= ex.deletedAt }
+        p.tombstones.forEach { t -> if (newerTomb(t)) { curTombs["${t.type}|${t.id}"] = t; dao.putTombstone(t.toRow()) } }
+
+        val curWards = dao.wards().associateBy { it.id }.toMutableMap()
+        p.wards.forEach { w ->
+            val del = curTombs["ward|${w.id}"]
+            if (del != null) {
+                if (w.id in curWards) { dao.deleteWard(w.id); curWards.remove(w.id); r.wardsDeleted++ }
+                return@forEach
+            }
+            val ex = curWards[w.id]
+            if (ex == null) { dao.putWard(WardRow(w.id, w.name, w.type)); curWards[w.id] = WardRow(w.id, w.name, w.type); r.wardsAdded++ }
+            else if (ex.name != w.name || ex.type != w.type) { dao.putWard(WardRow(w.id, w.name, w.type)); curWards[w.id] = WardRow(w.id, w.name, w.type); r.wardsUpdated++ }
+        }
+        curTombs.values.filter { it.type == "ward" }.forEach { t ->
+            if (t.id in curWards) { dao.deleteWard(t.id); curWards.remove(t.id); r.wardsDeleted++ }
+        }
+
+        val curH = dao.allHandoversNow().map { it.toModel() }.associateBy { it.id }.toMutableMap()
+        p.handovers.forEach { incoming ->
+            val del = curTombs["handover|${incoming.id}"]
+            val ex = curH[incoming.id]
+            if (del != null && del.deletedAt >= (incoming.updatedAt.takeIf { it>0 } ?: incoming.givenAt ?: 0L)) {
+                if (ex != null) { dao.deleteHandover(ex.id); r.handoversDeleted++; curH.remove(ex.id) }
+                return@forEach
+            }
+            if (ex == null) {
+                if (del != null && del.deletedAt >= (incoming.updatedAt.takeIf { it>0 } ?: incoming.givenAt ?: 0L)) { r.skipped++; return@forEach }
+                dao.put(incoming.toRow()); curH[incoming.id] = incoming; r.handoversAdded++; return@forEach
+            }
+            when (compareHandover(incoming, ex)) {
+                1 -> { dao.put(incoming.toRow()); curH[incoming.id] = incoming; r.handoversUpdated++ }
+                -1 -> r.skipped++
+                else -> {
+                    if (incoming != ex) {
+                        val dup = curH.values.any { it.id != ex.id && it.ward == incoming.ward && it.patient == incoming.patient && it.date == incoming.date && it.shift == incoming.shift && it.sbar == incoming.sbar && it.tasks == incoming.tasks && it.scores == incoming.scores && it.vitals == incoming.vitals }
+                        if (dup) { r.skipped++ }
+                        else {
+                            // keep both: preserve existing, store incoming as conflict copy with a distinct bed (id is derived from ward|date|shift|bed)
+                            val copyId = java.util.UUID.randomUUID().toString().take(6)
+                            val copy = incoming.copy(bed = incoming.bed + "-sync-" + copyId, updatedAt = nowMs(), updatedBy = incoming.updatedBy.ifBlank { p.deviceName }, version = maxOf(ex.version, incoming.version) + 1)
+                            dao.put(copy.toRow()); curH[copy.id] = copy; r.conflicts++; note("Sync conflict kept both copies for bed ${incoming.bed} (${incoming.ward})")
+                        }
+                    } else r.skipped++
+                }
+            }
+        }
+        // apply deletions against local records
+        curTombs.values.filter { it.type == "handover" }.forEach { t -> val ex = curH[t.id]; if (ex != null && t.deletedAt >= ex.updatedAt) { dao.deleteHandover(t.id); curH.remove(t.id); r.handoversDeleted++ } }
+
+        val curC = dao.cyclesNow().map { it.toModel() }.associateBy { it.id }.toMutableMap()
+        p.cycles.forEach { c ->
+            val del = curTombs["cycle|${c.id}"]; if (del != null && del.deletedAt >= c.updatedAt) { if (c.id in curC) { dao.deleteCycle(c.id); curC.remove(c.id); r.cyclesDeleted++ }; return@forEach }
+            val ex = curC[c.id]
+            if (ex == null) { if (del != null && del.deletedAt >= c.updatedAt) { r.skipped++; return@forEach }; dao.putCycle(c.toRow()); curC[c.id]=c; r.cyclesAdded++; return@forEach }
+            val cmp = compareStamp(c.updatedAt, c.createdAt, ex.updatedAt, ex.createdAt)
+            if (cmp >= 1 || (cmp == 0 && c != ex)) { dao.putCycle(c.toRow()); curC[c.id]=c; r.cyclesUpdated++ } else r.skipped++
+        }
+        curTombs.values.filter { it.type == "cycle" }.forEach { t -> val ex=curC[t.id]; if (ex!=null && t.deletedAt >= ex.updatedAt) { dao.deleteCycle(t.id); curC.remove(t.id); r.cyclesDeleted++ } }
+
+        val curTpl = dao.templatesNow().map { it.toModel() }.associateBy { it.id }.toMutableMap()
+        p.templates.forEach { t ->
+            val del = curTombs["template|${t.id}"]; if (del != null && del.deletedAt >= t.updatedAt) { if (t.id in curTpl) { dao.deleteTemplate(t.id); curTpl.remove(t.id); r.templatesDeleted++ }; return@forEach }
+            val ex = curTpl[t.id]
+            if (ex == null) { if (del != null && del.deletedAt >= t.updatedAt) { r.skipped++; return@forEach }; dao.putTemplate(t.toRow()); curTpl[t.id]=t; r.templatesAdded++; return@forEach }
+            val cmp = compareStamp(t.updatedAt, 0L, ex.updatedAt, 0L)
+            if (cmp >= 1 || (cmp == 0 && t != ex)) { dao.putTemplate(t.toRow()); curTpl[t.id]=t; r.templatesUpdated++ } else r.skipped++
+        }
+        curTombs.values.filter { it.type == "template" }.forEach { t -> val ex=curTpl[t.id]; if (ex!=null && t.deletedAt >= ex.updatedAt) { dao.deleteTemplate(t.id); curTpl.remove(t.id); r.templatesDeleted++ } }
+
+        val curLog = dao.logNow().map { "${it.ts}|${it.hash}|${it.text}" }.toMutableSet()
+        p.log.forEach { e -> val k="${e.ts}|${e.hash}|${e.text}"; if (k !in curLog) { dao.addLog(LogRow(ts=e.ts,text=e.text,hash=e.hash)); curLog.add(k); r.logsAdded++ } }
+
+        val wardsNow = dao.wards()
+        withContext(Dispatchers.Main) {
+            wards.clear(); wards.addAll(wardsNow.map { Ward(it.id, it.name, it.type) })
+            if (ward == null || wards.none { it.id == ward?.id }) ward = wards.firstOrNull()
+        }
+        note("Sync applied from ${p.deviceName.ifBlank { "device" }}: ${r.summary()}")
+        if (r.total() > 0) scheduleAutoBackup()
+        "Sync applied: ${r.summary()}"
+    }
+
     fun import(p: String): String = try {
-        val raw = GZIPInputStream(ByteArrayInputStream(Base64.decode(p.trim(), flags))).readBytes().decodeToString()
+        val normalized = normalizeIncomingPayload(p)
+        if (normalized.startsWith("BSYNC1:")) {
+            // synchronous wrapper for legacy callers; real UI should use applySyncPayload
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                "Sync payload detected — open Inbox and use Sync preview to apply"
+            } else kotlinx.coroutines.runBlocking { applySyncPayload(normalized) }
+        } else {
+        val raw = GZIPInputStream(ByteArrayInputStream(Base64.decode(normalized, flags))).readBytes().decodeToString()
         var n = 0; var merged = 0
         val cur = all.value
         json.decodeFromString(ser, raw).forEach { h ->
             val mine = cur.firstOrNull { it.id == h.id }
             val inIdx = inbox.indexOfFirst { it.id == h.id }
             when {
-                mine == null && inIdx < 0 -> { inbox.add(h); n++ }
+                mine == null && inIdx < 0 -> { inbox.add(h.copy(updatedAt = if (h.updatedAt>0) h.updatedAt else nowMs())); n++ }
                 mine == null -> {
                     val ex = inbox[inIdx]
                     if (ex != h && (h.version > ex.version || (h.version == ex.version && h.status.ordinal >= ex.status.ordinal))) { inbox[inIdx] = h; merged++ }
                 }
                 mine == h -> { }
-                h.version > mine.version && h.status.ordinal >= mine.status.ordinal -> { bg { dao.put(h.toRow()) }; merged++ }
+                h.version > mine.version && h.status.ordinal >= mine.status.ordinal -> { bg { dao.put(h.copy(updatedAt = if (h.updatedAt>0) h.updatedAt else nowMs()).toRow()) }; merged++ }
                 mine.version > h.version && mine.status.ordinal >= h.status.ordinal -> { }
                 else -> if (conflicts.none { it.first.id == h.id }) conflicts.add(mine to h)
             }
@@ -412,7 +672,8 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         savePending(); note("Imported payload: $n new, $merged updated")
         if (n > 0 || merged > 0) scheduleAutoBackup()
         when { n == 0 && merged == 0 && conflicts.isEmpty() -> "Nothing new to import"; n == 0 && merged == 0 -> "Conflicts need review"; else -> "Imported $n new, $merged updated" }
-    } catch (_: Exception) { "Invalid payload" }
+        }
+    } catch (e: Exception) { "Invalid payload" }
 
     // ---- Backup (encrypted, default) ----
     @Serializable
@@ -517,6 +778,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             dao.clearPending()
             dao.clearCycles()
             dao.clearTemplates()
+            dao.clearTombstones()
             file.wards.forEach { w -> dao.putWard(WardRow(w.id, w.name, w.type)) }
             dao.putProfile(ProfileRow(1, file.profile.name, file.profile.role, file.profile.shift.name))
             dao.putAll(file.handovers.map { it.toRow() })

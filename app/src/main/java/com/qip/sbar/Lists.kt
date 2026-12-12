@@ -11,6 +11,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -51,7 +53,21 @@ import androidx.compose.ui.unit.dp
     val asm = remember { QrAssembler() }
     var prog by remember { mutableStateOf(0 to 0) }
     var ack by remember { mutableStateOf<List<Handover>?>(null) }
+    var pendingSync by remember { mutableStateOf<String?>(null) }
+    var pendingPreview by remember { mutableStateOf<QipVm.SyncPreview?>(null) }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(vm.pendingSyncPayload) {
+        val raw = vm.pendingSyncPayload ?: return@LaunchedEffect
+        runCatching {
+            pendingPreview = vm.previewSyncPayload(raw)
+            pendingSync = raw
+            msg = "Sync payload received${vm.pendingSyncFrom?.let { " from $it" } ?: ""} — review before applying"
+        }.onFailure { msg = it.message ?: "Invalid sync payload" }
+        vm.pendingSyncPayload = null
+        vm.pendingSyncFrom = null
+    }
 
     ack?.let { list ->
         AlertDialog(
@@ -77,7 +93,28 @@ import androidx.compose.ui.unit.dp
                 Spacer(Modifier.height(10.dp)); Btn("Review & acknowledge all", Modifier.fillMaxWidth()) { ack = vm.inbox.toList() }
             }
         }
-        if (vm.inbox.isEmpty() && vm.conflicts.isEmpty()) item { Empty("Nothing waiting", "Scan the sender's QR code, receive over Nearby, or paste a payload below.") }
+        if (pendingSync != null && pendingPreview != null) item {
+            val pv = pendingPreview!!
+            Panel {
+                T("Sync preview", Tx, 16, FontWeight.Bold)
+                T("From: ${pv.deviceName.ifBlank { "Unknown device" }}", Mu, 12)
+                T("Contains: wards ${pv.counts["wards"] ?: 0}, handovers ${pv.counts["handovers"] ?: 0}, cycles ${pv.counts["cycles"] ?: 0}, templates ${pv.counts["templates"] ?: 0}, logs ${pv.counts["logs"] ?: 0}, tombstones ${pv.counts["tombstones"] ?: 0}", Mu, 12)
+                Spacer(Modifier.height(6.dp))
+                T("Will apply: ${pv.report.summary()}", if (pv.report.conflicts > 0) CB else CA, 12)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Btn("Apply sync", Modifier.weight(1f)) {
+                        val payload = pendingSync ?: return@Btn
+                        scope.launch {
+                            msg = runCatching { vm.applySyncPayload(payload) }.getOrElse { "Sync failed: ${it.message}" }
+                            pendingSync = null; pendingPreview = null
+                        }
+                    }
+                    Ghost("Cancel", Modifier.weight(1f)) { pendingSync = null; pendingPreview = null; msg = "Sync canceled" }
+                }
+            }
+        }
+        if (vm.inbox.isEmpty() && vm.conflicts.isEmpty() && pendingSync == null) item { Empty("Nothing waiting", "Scan the sender's QR code, receive over Nearby, or paste a payload below.") }
         items(vm.inbox.sortedWith(compareBy<Handover>({ it.date }, { it.shift.ordinal }, { it.bed })), key = { "in-${it.id}-${it.version}" }) { h ->
             Panel {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Chip("${vm.wardLabel(h.ward)} · ${h.shift.label}", Pr); Chip(h.sev.title(), h.sev.col()) }
@@ -128,32 +165,53 @@ import androidx.compose.ui.unit.dp
                 }
                 if (scan) {
                     Spacer(Modifier.height(10.dp))
-                    T("Point the camera at the sender's QR. Keep it steady; frames are collected automatically.", Mu, 12)
-                    if (prog.second > 0) T("Frames: ${prog.first}/${prog.second}", Pr, 12, FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    QrScanner(Modifier.fillMaxWidth().height(260.dp).clip(Shapes18)) { value ->
+                    QrScanner(Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(16.dp))) { value ->
                         val full = asm.add(value); prog = asm.progress()
-                        if (full != null) { msg = vm.import(full); asm.reset(); prog = 0 to 0; scan = false }
-                        else if (!value.startsWith("QIP1:")) {
-                            val res = vm.import(value)
-                            if (!res.contains("Invalid")) { msg = res; asm.reset(); prog = 0 to 0; scan = false }
+                        if (full != null) {
+                            val payload = full
+                            if (vm.isSyncPayload(payload)) {
+                                scope.launch { runCatching { pendingPreview = vm.previewSyncPayload(payload); pendingSync = payload; msg = "Sync payload ready to review" }.onFailure { msg = it.message ?: "Invalid sync payload" } }
+                            } else { msg = vm.import(payload) }
+                            asm.reset(); prog = 0 to 0; scan = false
+                        } else if (!value.startsWith("QIP1:")) {
+                            val payload = value
+                            if (vm.isSyncPayload(payload)) {
+                                scope.launch { runCatching { pendingPreview = vm.previewSyncPayload(payload); pendingSync = payload; msg = "Sync payload ready to review" }.onFailure { msg = it.message ?: "Invalid sync payload" } }
+                                asm.reset(); prog = 0 to 0; scan = false
+                            } else {
+                                val res = vm.import(payload)
+                                if (!res.contains("Invalid")) { msg = res; asm.reset(); prog = 0 to 0; scan = false }
+                            }
                         }
                     }
+                    if (prog.second > 1) { Spacer(Modifier.height(6.dp)); T("Receiving ${prog.first}/${prog.second} frames… keep scanning", CA, 12) }
                 }
-                Spacer(Modifier.height(12.dp))
-                Field(p, { p = it }, "Paste payload (fallback)", Modifier.fillMaxWidth(), single = false, min = 2)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
+                T("Or paste a payload (handover or full sync)", Mu, 12); Spacer(Modifier.height(6.dp))
+                Box {
+                    Field(p, { p = it }, "Paste payload", min = 4, single = false, mod = Modifier.fillMaxWidth())
+                    val clip = LocalClipboardManager.current
+                    TextButton({ clip.getText()?.text?.let { p = it.text; msg = "Pasted from clipboard" } }, Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 2.dp)) { Text("Paste") }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Btn("Import", Modifier.weight(1f)) { if (p.isNotBlank()) { msg = vm.import(p); p = "" } }
+                    Btn("Import", Modifier.weight(1f)) {
+                        if (p.isNotBlank()) {
+                            val payload = p
+                            if (vm.isSyncPayload(payload)) {
+                                scope.launch { runCatching { pendingPreview = vm.previewSyncPayload(payload); pendingSync = payload; msg = "Sync payload ready to review" }.onFailure { msg = it.message ?: "Invalid sync payload" } }
+                            } else { msg = vm.import(payload) }
+                            p = ""
+                        }
+                    }
                     Ghost("Reset scan", Modifier.weight(1f)) { asm.reset(); prog = 0 to 0; msg = "Scanner reset" }
                 }
-                if (msg.isNotBlank()) { Spacer(Modifier.height(8.dp)); T(msg, if (msg.contains("Invalid") || msg.contains("onflict")) CS else CA, 12) }
+                if (msg.isNotBlank()) { Spacer(Modifier.height(8.dp)); T(msg, if (msg.contains("Invalid") || msg.contains("failed")) CS else CA, 12) }
             }
         }
     }
 }
 
-// ---------- Report + Log ----------
 @Composable fun ReportScreen(vm: QipVm) {
     val all by vm.all.collectAsState(); val log by vm.log.collectAsState(); val cycles by vm.cycles.collectAsState()
     var t by remember { mutableStateOf(0) }; var period by remember { mutableStateOf(0) }

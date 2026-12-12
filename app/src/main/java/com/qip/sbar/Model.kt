@@ -58,7 +58,8 @@ import java.util.UUID
     val supervisor: String = "",
     val notes: String = "",
     val actions: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 /** Per-ward/role shift checklist template. */
@@ -67,7 +68,8 @@ import java.util.UUID
     val name: String = "",
     val wardId: String = "", // empty = all wards
     val role: String = "",
-    val tasks: List<String> = emptyList()
+    val tasks: List<String> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 /** One patient, one shift, one day. id = ward|date|shift|bed. `date` is the date the shift STARTED (Night 20:00-08:00 belongs to the evening it began). */
@@ -80,7 +82,9 @@ import java.util.UUID
     val archived: Boolean = false,
     val archivedAt: Long? = null,
     val givenBy: String? = null, val givenAt: Long? = null, val receivedBy: String? = null,
-    val readBack: Boolean = false, val version: Int = 1, val status: Status = Status.DRAFT, val triage: Int? = null
+    val readBack: Boolean = false, val version: Int = 1, val status: Status = Status.DRAFT, val triage: Int? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val updatedBy: String = ""
 ) {
     val id: String get() = "$ward|$date|${shift.name}|$bed"
     val effectiveAcuity get() = acuity ?: when (sev) { Sev.UNSTABLE -> Acuity.CRITICAL; Sev.WATCH -> Acuity.WATCH; Sev.STABLE -> Acuity.STABLE }
@@ -95,11 +99,16 @@ object Shifts {
 object ScoreCatalog {
     data class Spec(val type: String, val label: String, val hint: String)
     val presets = listOf(
-        Spec("NEWS2", "NEWS2 (quick)", "e.g. 3 or 0–20"),
+        Spec("NEWS2", "NEWS2", "e.g. 3 or 0–20"),
         Spec("MEWS", "MEWS", "e.g. 2"),
+        Spec("qSOFA", "qSOFA", "0–3"),
         Spec("GCS", "GCS", "e.g. 15 (E4V5M6)"),
+        Spec("AVPU", "AVPU", "A / V / P / U"),
         Spec("PAIN", "Pain (NRS)", "0–10"),
         Spec("RASS", "RASS", "e.g. 0"),
+        Spec("SpO2", "SpO2 / FiO2", "e.g. 96% on RA"),
+        Spec("BRADEN", "Braden", "e.g. 18"),
+        Spec("MORSE", "Morse fall risk", "e.g. 45"),
         Spec("CUSTOM", "Custom score", "Name + value")
     )
 }
@@ -114,6 +123,24 @@ val Handover.score: Int get() = sec(sbar.s) + sec(sbar.b) + sec(sbar.a) + sec(sb
 val Handover.openTasks: Int get() = tasks.count { !it.done }
 
 fun Handover.rNeedsIf() = sev != Sev.STABLE
+
+
+/** Deletion marker for sync (propagates deletes across devices). */
+@Serializable data class Tombstone(val id: String, val type: String, val deletedAt: Long, val by: String = "")
+
+@Serializable data class SyncPayload(
+    val meta: Map<String, String> = mapOf("app" to "Baton", "kind" to "sync", "v" to "1"),
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val sentAt: Long = System.currentTimeMillis(),
+    val wards: List<Ward> = emptyList(),
+    val handovers: List<Handover> = emptyList(),
+    val cycles: List<QipCycle> = emptyList(),
+    val templates: List<ChecklistTemplate> = emptyList(),
+    val log: List<LogEntry> = emptyList(),
+    val tombstones: List<Tombstone> = emptyList(),
+    val profile: Profile? = null
+)
 fun Handover.canGive(): String? = when {
     bed.isBlank() -> "Bed is required"
     patient.isBlank() -> "Patient is required"

@@ -10,15 +10,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable fun ShareScreen(vm: QipVm, back: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val all by vm.all.collectAsState()
     var m by remember { mutableStateOf(0) }
+    var mode by remember { mutableStateOf(0) } // 0 handovers, 1 full sync
     var earlier by remember { mutableStateOf(true) }
     var allWards by remember { mutableStateOf(false) }
+    var includeLogs by remember { mutableStateOf(true) }
     val list = remember(all, earlier, allWards, vm.shift, vm.ward, vm.date) { vm.bundle(earlier, allWards) }
-    val payload = remember(list) { vm.payload(list) }
+    var syncPayload by remember { mutableStateOf("") }
+    var syncBusy by remember { mutableStateOf(false) }
+    var syncMsg by remember { mutableStateOf("") }
+    LaunchedEffect(mode, includeLogs, all.size, vm.cycles.collectAsState().value.size, vm.templates.collectAsState().value.size, vm.wards.size) {
+        if (mode == 1) {
+            syncBusy = true
+            syncPayload = runCatching { vm.buildSyncPayload(includeProfile = false, includeLogs = includeLogs) }.getOrDefault("")
+            syncBusy = false
+        }
+    }
+    val payload = remember(list, mode, syncPayload) { if (mode == 1) syncPayload else vm.payload(list) }
     val frames = remember(payload) { vm.frames(payload) }
     val mustMulti = payload.length > 1800            // a single QR tops out around 2.9k chars; stay well below
     var multi by remember(payload) { mutableStateOf(mustMulti) }
@@ -35,15 +49,25 @@ import kotlinx.coroutines.delay
         Seg(listOf("QR code", "Nearby (offline)"), m) { m = it }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp, 0.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Panel {
-                T("${list.size} handover${if (list.size == 1) "" else "s"} · $shifts", Tx, 15, FontWeight.Bold)
+                T(if (mode == 1) "Full device sync" else "${list.size} handover${if (list.size == 1) "" else "s"} · $shifts", Tx, 15, FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { T("Include earlier shifts of the day", Tx, 13); T("Evening → Night also sends the morning (Day) data.", Mu, 11) }
-                    Switch(earlier, { earlier = it })
+                Seg(listOf("Handovers", "Full sync"), mode) { mode = it }
+                Spacer(Modifier.height(8.dp))
+                if (mode == 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { T("Include earlier shifts of the day", Tx, 13); T("Evening → Night also sends the morning (Day) data.", Mu, 11) }
+                        Switch(earlier, { earlier = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) { T("All wards", Tx, 13, mod = Modifier.weight(1f)); Switch(allWards, { allWards = it }) }
+                } else {
+                    T("Syncs wards, handovers, QIP cycles, checklist templates, and audit log. Profile stays local by default. Encrypted payload with preview/confirm on receive.", Mu, 12)
+                    Row(verticalAlignment = Alignment.CenterVertically) { T("Include audit log", Tx, 13, mod = Modifier.weight(1f)); Switch(includeLogs, { includeLogs = it }) }
+                    if (syncBusy) T("Preparing sync payload…", Mu, 12)
+                    if (syncMsg.isNotBlank()) T(syncMsg, CA, 12)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) { T("All wards", Tx, 13, mod = Modifier.weight(1f)); Switch(allWards, { allWards = it }) }
             }
-            if (list.isEmpty()) Empty("Nothing to share yet", "Give a handover first. Drafts are never shared.")
+            if (mode == 0 && list.isEmpty()) Empty("Nothing to share yet", "Give a handover first. Drafts are never shared.")
+            else if (mode == 1 && syncPayload.isBlank()) Empty("Sync payload not ready", "Wait a moment, or reopen Share.")
             else if (m == 0) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Qr(if (multi) frames[i % frames.size] else payload, Modifier.size(280.dp))
                 if (multi && frames.size > 1) T("Frame ${i % frames.size + 1} of ${frames.size} · keep the phones steady", Mu, 12)

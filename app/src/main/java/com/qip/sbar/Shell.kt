@@ -243,7 +243,7 @@ import androidx.compose.runtime.rememberCoroutineScope
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf(0) }
-    val sections = listOf("Profile", "Wards", "Backup", "QIP cycle", "Templates", "App lock", "About")
+    val sections = listOf("Profile", "Wards", "Backup", "QIP cycle", "Templates", "App lock", "Sync", "About")
     val roles = listOf("Doctor", "Resident", "Intern", "Nurse", "Charge nurse", "Other")
     var name by remember(vm.profile.name) { mutableStateOf(vm.profile.name) }
     var role by remember(vm.profile.role) { mutableStateOf(if (vm.profile.role in roles) vm.profile.role else if (vm.profile.role.isBlank()) "Doctor" else "Other") }
@@ -272,6 +272,13 @@ import androidx.compose.runtime.rememberCoroutineScope
     var cycleSupervisor by remember { mutableStateOf("") }
     var tplName by remember { mutableStateOf("") }
     var tplTasks by remember { mutableStateOf("") }
+    var lanRunning by remember { mutableStateOf(false) }
+    var lanInfo by remember { mutableStateOf("") }
+    var lanHost by remember { mutableStateOf("") }
+    var lanToken by remember { mutableStateOf("") }
+    var lanBusy by remember { mutableStateOf(false) }
+    val lanServer = remember { LanSyncServer(vm) }
+    DisposableEffect(Unit) { onDispose { lanServer.stop() } }
 
     val createBackup = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
@@ -576,6 +583,75 @@ import androidx.compose.runtime.rememberCoroutineScope
                         if (vm.appLockEnabled) { Spacer(Modifier.height(8.dp)); Ghost("Lock now", Modifier.fillMaxWidth()) { vm.lockNow() } }
                     }
                 }
+                6 -> {
+                    Panel {
+                        T("Device sync (local)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Sync over same Wi‑Fi/LAN (Phase 2) or use Nearby/QR from Share/Inbox (Phase 1). Encrypted sync payload with preview before apply. Never syncs app lock/PIN, backup secrets, or backup file location. Profile is not included by default.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        T(if (lanRunning) "LAN sync server: ON" else "LAN sync server: OFF", if (lanRunning) CA else Mu, 13, FontWeight.Bold)
+                        if (lanInfo.isNotBlank()) { Spacer(Modifier.height(6.dp)); T(lanInfo, Mu, 12) }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Btn(if (lanRunning) "Stop server" else "Start server", Modifier.weight(1f)) {
+                                if (lanRunning) { lanServer.stop(); lanRunning = false; lanInfo = "Server stopped" }
+                                else {
+                                    lanServer.start(); lanRunning = lanServer.running
+                                    val ip = localIpAddress(ctx)
+                                    lanInfo = if (lanRunning) "Share this on same Wi‑Fi:\nhttp://$ip:${lanServer.actualPort}\nToken: ${lanServer.token}\n(Keep this screen open while syncing)" else (lanServer.lastError ?: "Could not start server")
+                                }
+                            }
+                            Ghost("Copy info", Modifier.weight(1f), enabled = lanInfo.isNotBlank()) { copyText(ctx, "baton-sync", lanInfo); msg = "Sync info copied" }
+                        }
+                    }
+                    Panel {
+                        T("Pull / push from another device", Tx, 15, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Enter the other device's server URL and token. Use Preview first; apply happens after review.", Mu, 12)
+                        Spacer(Modifier.height(8.dp))
+                        Field(lanHost, { lanHost = it }, "Server URL (e.g. http://192.168.1.5:45678)", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Field(lanToken, { lanToken = it }, "Token", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Ghost(if (lanBusy) "Working..." else "Preview pull", Modifier.weight(1f), enabled = !lanBusy && lanHost.isNotBlank() && lanToken.isNotBlank()) {
+                                lanBusy = true
+                                scope.launch {
+                                    msg = runCatching {
+                                        val raw = LanSyncClient.pull(lanHost, lanToken)
+                                        val preview = vm.previewSyncPayload(raw)
+                                        "Pull preview from ${preview.deviceName.ifBlank { "device" }}: ${preview.report.summary()} (total ${preview.report.total()}). Use Apply pull to merge."
+                                    }.getOrElse { "Preview failed: ${it.message}" }
+                                    lanBusy = false
+                                }
+                            }
+                            Btn(if (lanBusy) "Working..." else "Apply pull", Modifier.weight(1f), enabled = !lanBusy && lanHost.isNotBlank() && lanToken.isNotBlank()) {
+                                lanBusy = true
+                                scope.launch {
+                                    msg = runCatching {
+                                        val raw = LanSyncClient.pull(lanHost, lanToken)
+                                        val preview = vm.previewSyncPayload(raw)
+                                        val report = vm.applySyncPayload(raw)
+                                        "Pulled from ${preview.deviceName.ifBlank { "device" }}: $report"
+                                    }.getOrElse { "Pull failed: ${it.message}" }
+                                    lanBusy = false
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Ghost(if (lanBusy) "Working..." else "Push to device", Modifier.weight(1f), enabled = !lanBusy && lanHost.isNotBlank() && lanToken.isNotBlank()) {
+                                lanBusy = true
+                                scope.launch {
+                                    msg = runCatching {
+                                        val payload = vm.buildSyncPayload(includeProfile = false, includeLogs = true)
+                                        val resp = LanSyncClient.push(lanHost, lanToken, payload)
+                                        "Push sent. Receiver must review/apply it in Inbox. Response: $resp"
+                                    }.getOrElse { "Push failed: ${it.message}" }
+                                    lanBusy = false
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     Panel {
                         T("About", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
@@ -586,7 +662,7 @@ import androidx.compose.runtime.rememberCoroutineScope
                     }
                     Panel {
                         T("Data & exports", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Reports and audit logs can be exported from the Report tab. Encrypted backups include wards, profile, handovers, scores, tasks, cycles, templates and audit log.", Mu, 12)
+                        T("Reports and audit logs can be exported from the Report tab. Encrypted backups include wards, profile, handovers, scores, tasks, cycles, templates and audit log. Sync is available via QR/Nearby/Inbox and Settings > Sync.", Mu, 12)
                     }
                 }
             }
