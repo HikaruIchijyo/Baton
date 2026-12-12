@@ -615,7 +615,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
             ?: error("Cannot open backup file")
     }
 
-    data class BackupPreview(val createdAt: String, wards: Int, handovers: Int, logs: Int, cycles: Int, templates: Int, appVersion: String)
+    data class BackupPreview(val createdAt: String, val appVersion: String, val wards: Int, val handovers: Int, val logs: Int, val cycles: Int, val templates: Int)
 
     suspend fun previewBackup(uri: Uri, password: String): BackupPreview = withContext(io) {
         val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
@@ -633,7 +633,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val plain = cipher.doFinal(ct)
         val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
         val created = file.meta["createdAt"] ?: file.meta["exportedAt"] ?: "unknown"
-        BackupPreview(created, file.wards.size, file.handovers.size, file.log.size, file.cycles.size, file.templates.size, file.meta["appVersion"] ?: "unknown")
+        BackupPreview(created, file.meta["appVersion"] ?: "unknown", file.wards.size, file.handovers.size, file.log.size, file.cycles.size, file.templates.size)
     }
 
     suspend fun restoreBackupFromUri(uri: Uri, password: String): String = withContext(io) {

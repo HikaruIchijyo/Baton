@@ -65,9 +65,9 @@ import java.util.UUID
 @Serializable data class ChecklistTemplate(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
-    val wardType: String = "Any", // Any/ER/IPD/ICU/OR/Other
-    val role: String = "Any",
-    val items: List<String> = emptyList()
+    val wardId: String = "", // empty = all wards
+    val role: String = "",
+    val tasks: List<String> = emptyList()
 )
 
 /** One patient, one shift, one day. id = ward|date|shift|bed. `date` is the date the shift STARTED (Night 20:00-08:00 belongs to the evening it began). */

@@ -104,9 +104,9 @@ fun copyText(ctx: Context, label: String, text: String) {
         T(s, if (enabled) On else Mu, 14, FontWeight.Bold)
     }
 }
-@Composable fun Ghost(s: String, mod: Modifier = Modifier, danger: Boolean = false, click: () -> Unit) {
-    Box(mod.heightIn(min = 52.dp).clip(CircleShape).background(S2).border(1.dp, Line, CircleShape).tap(true, click).padding(horizontal = 22.dp), Alignment.Center) {
-        T(s, if (danger) CS else Tx, 14, FontWeight.Bold)
+@Composable fun Ghost(s: String, mod: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
+    Box(mod.heightIn(min = 52.dp).clip(CircleShape).background(if (enabled) S2 else S1).border(1.dp, Line, CircleShape).tap(enabled, click).padding(horizontal = 22.dp), Alignment.Center) {
+        T(s, when { !enabled -> Mu; danger -> CS; else -> Tx }, 14, FontWeight.Bold)
     }
 }
 @Composable fun Pill(s: String, sel: Boolean, accent: Color = Pr, mod: Modifier = Modifier, click: () -> Unit) {

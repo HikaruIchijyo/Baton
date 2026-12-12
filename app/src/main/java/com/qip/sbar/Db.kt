@@ -113,5 +113,5 @@ fun HandoverRow.toModel() = Handover(
 fun QipCycle.toRow() = CycleRow(id, title, wardId, startDate, endDate, status, preparedBy, participants, head, supervisor, notes, actions, createdAt)
 fun CycleRow.toModel() = QipCycle(id, title, wardId, startDate, endDate, status, preparedBy, participants, head, supervisor, notes, actions, createdAt)
 
-fun ChecklistTemplate.toRow() = TemplateRow(id, name, wardType, role, rowJson.encodeToString(strSer, items))
+fun ChecklistTemplate.toRow() = TemplateRow(id, name, wardId, role, rowJson.encodeToString(strSer, tasks))
 fun TemplateRow.toModel() = ChecklistTemplate(id, name, wardType, role, runCatching { rowJson.decodeFromString(strSer, items) }.getOrDefault(emptyList()))
