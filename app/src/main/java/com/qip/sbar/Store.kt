@@ -94,7 +94,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     val me: String get() = profile.name.trim().ifBlank { "Unnamed" }
     val meLabel: String get() = profile.role.trim().let { r -> if (r.isBlank()) me else "$r $me" }
 
-    init { viewModelScope.launch { load(); ready = true } }
+    init { viewModelScope.launch { load(); maybeRunDailyAutoBackup(); ready = true } }
 
     private suspend fun load() {
         withContext(io) { migrateLegacy() }
@@ -432,10 +432,30 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         return SecretKeySpec(sk.encoded, "AES")
     }
 
-    fun exportBackupEncrypted(password: String): String {
-        require(password.length >= 6) { "Password must be at least 6 characters" }
+    // No-password mode: still encrypted (AES-GCM) using an app-local key stored on device.
+    // This protects casual file access; use a password for portable/stronger protection.
+    private fun localBackupSecret(): String {
+        val k = "backup_local_secret"
+        val existing = prefs.getString(k, null)
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val v = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        prefs.edit().putString(k, v).apply()
+        return v
+    }
+    private fun backupKey(password: String?, salt: ByteArray, mode: Int): SecretKeySpec {
+        val secret = when (mode) {
+            2 -> localBackupSecret() // no-password local-device encryption
+            else -> (password?.takeIf { it.isNotBlank() } ?: error("Password required for this backup"))
+        }
+        return deriveKey(secret, salt)
+    }
+
+    fun exportBackupEncrypted(password: String?): String {
+        val pass = password?.takeIf { it.isNotBlank() }
+        val mode = if (pass == null) 2 else 1
         val file = BackupFile(
-            meta = mapOf("app" to "Baton", "format" to "v2", "createdAt" to stamp(System.currentTimeMillis()), "appVersion" to "0.4.0"),
+            meta = mapOf("app" to "Baton", "format" to "v2", "createdAt" to stamp(System.currentTimeMillis()), "appVersion" to "0.4.0", "enc" to if (mode == 2) "local" else "password"),
             wards = wards.toList(),
             profile = profile,
             handovers = all.value,
@@ -446,38 +466,46 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         val plain = json.encodeToString(BackupFile.serializer(), file).toByteArray(Charsets.UTF_8)
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val key = deriveKey(password, salt)
+        val key = backupKey(pass, salt, mode)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         val ct = cipher.doFinal(plain)
         val out = ByteArrayOutputStream()
         out.write("BATON1".toByteArray(Charsets.UTF_8))
-        out.write(byteArrayOf(1))
+        out.write(byteArrayOf(mode.toByte())) // 1=password, 2=local no-password
         out.write(salt)
         out.write(iv)
         out.write(ct)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    suspend fun importBackupEncrypted(encoded: String, password: String): String {
+    suspend fun importBackupEncrypted(encoded: String, password: String?): String {
         return try {
             val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
             if (bytes.size < 6 + 1 + 16 + 12 + 16) return "Invalid backup file"
             val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
             if (header != "BATON1") return "Invalid backup format"
-            if (bytes[6].toInt() != 1) return "Unsupported backup version"
+            val mode = bytes[6].toInt()
+            if (mode != 1 && mode != 2) return "Unsupported backup version"
             val salt = bytes.copyOfRange(7, 23)
             val iv = bytes.copyOfRange(23, 35)
             val ct = bytes.copyOfRange(35, bytes.size)
-            val key = deriveKey(password, salt)
+            val pass = password?.takeIf { it.isNotBlank() }
+            if (mode == 1 && pass == null) return "Password required for this backup"
+            val key = backupKey(pass, salt, mode)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             val plain = cipher.doFinal(ct)
             val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
             applyBackup(file)
             "Backup restored"
-        } catch (_: Exception) {
-            "Restore failed: wrong password or corrupted backup"
+        } catch (e: Exception) {
+            val needsPass = runCatching {
+                val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
+                bytes.size > 6 && bytes[6].toInt() == 1 && password.isNullOrBlank()
+            }.getOrDefault(false)
+            if (needsPass) "Password required for this backup"
+            else "Restore failed: wrong password or corrupted backup"
         }
     }
 
@@ -522,7 +550,9 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     fun clearBackupPassword() {
         prefs.edit().remove("backup_pass").apply(); backupHasPass = false
-        backupAuto = false; autoBackupJob?.cancel(); autoBackupJob = null; prefsSave()
+        backupError = null; prefsSave()
+        // Keep auto-backup enabled if selected; future backups use local-device encryption mode.
+        if (backupAuto) scheduleAutoBackup(immediate = false)
     }
 
     // ---- optional app lock (local PIN) ----
@@ -564,14 +594,15 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     }
     fun backupLocationAccessible(): Boolean {
         val u = backupUri ?: return false
-        return runCatching {
-            ctx.contentResolver.openInputStream(Uri.parse(u))?.close()
-            true
-        }.getOrDefault(false)
+        return backupLocationAccessible(Uri.parse(u))
     }
     fun setAutoBackup(enabled: Boolean) {
-        backupAuto = enabled && backupUri != null && backupHasPass
-        backupError = if (enabled && backupUri != null && !backupLocationAccessible()) "Backup file permission lost. Reselect file." else null
+        backupAuto = enabled && backupUri != null
+        backupError = when {
+            enabled && backupUri == null -> "Select a backup file first."
+            enabled && backupUri != null && !backupLocationAccessible() -> "Backup file permission lost. Reselect file."
+            else -> null
+        }
         prefsSave()
         if (backupAuto) scheduleAutoBackup(immediate = true) else { autoBackupJob?.cancel(); autoBackupJob = null }
     }
@@ -579,7 +610,7 @@ class QipVm(app: Application) : AndroidViewModel(app) {
     fun scheduleAutoBackup(immediate: Boolean = false) {
         if (!backupAuto || restoring) return
         val uri = backupUri ?: return
-        val pass = backupPassword() ?: return
+        val pass = backupPassword() // null => local-key encrypted mode
         autoBackupJob?.cancel()
         autoBackupJob = viewModelScope.launch(io) {
             if (!immediate) delay(2000)
@@ -594,55 +625,86 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun maybeRunDailyAutoBackup() {
+        if (!backupAuto || restoring) return
+        val uri = backupUri ?: return
+        if (!backupLocationAccessible(Uri.parse(uri))) return
+        val now = System.currentTimeMillis()
+        val last = backupLast
+        val due = last <= 0L || (now - last) >= 24L * 60L * 60L * 1000L
+        if (due) scheduleAutoBackup(immediate = true)
+    }
+
     suspend fun backupNow(uri: Uri? = backupUri?.let { Uri.parse(it) }, password: String? = backupPassword()): String = withContext(io) {
-        val u = uri ?: return@withContext "Choose a backup file first"
-        val p = password ?: return@withContext "Set a backup password first"
+        val target = uri ?: return@withContext "Select backup file first"
+        if (!backupLocationAccessible(target)) {
+            val msg = "Backup file permission lost. Reselect file."
+            withContext(Dispatchers.Main) { backupError = msg; prefsSave() }
+            return@withContext msg
+        }
+        val pass = password?.takeIf { it.isNotBlank() } ?: backupPassword() // null => local encrypted backup
         runCatching {
-            writeBackupToUri(u, p)
+            writeBackupToUri(target, pass)
             withContext(Dispatchers.Main) { backupLast = System.currentTimeMillis(); backupError = null; prefsSave() }
             "Backup saved"
-        }.getOrElse {
-            val msg = it.message ?: "Backup failed"
+        }.getOrElse { e ->
+            val msg = "Backup failed: ${e.message ?: "unknown error"}"
             withContext(Dispatchers.Main) { backupError = msg; prefsSave() }
-            "Backup failed: $msg"
+            msg
         }
     }
 
-    private fun writeBackupToUri(uri: Uri, password: String) {
-        val data = exportBackupEncrypted(password)
-        ctx.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(data) }
-            ?: ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(data) }
-            ?: error("Cannot open backup file")
+    private fun backupLocationAccessible(uri: Uri): Boolean {
+        return runCatching { ctx.contentResolver.openInputStream(uri)?.close(); true }.getOrDefault(false)
     }
 
-    data class BackupPreview(val createdAt: String, val appVersion: String, val wards: Int, val handovers: Int, val logs: Int, val cycles: Int, val templates: Int)
+    private suspend fun writeBackupToUri(uri: Uri, password: String?) {
+        val data = exportBackupEncrypted(password)
+        ctx.contentResolver.openOutputStream(uri, "wt")?.use { os ->
+            os.write(data.toByteArray(Charsets.UTF_8)); os.flush()
+        } ?: ctx.contentResolver.openOutputStream(uri)?.use { os ->
+            os.write(data.toByteArray(Charsets.UTF_8)); os.flush()
+        } ?: error("Cannot open backup file")
+        // Quick verification: ensure file is readable and decryptable with same key mode.
+        val written = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Backup written but cannot be read back")
+        previewBackupText(written, password).getOrElse { throw IllegalStateException(it.message ?: "Backup verification failed") }
+    }
 
-    suspend fun previewBackup(uri: Uri, password: String): BackupPreview = withContext(io) {
-        val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
+    data class BackupPreview(val createdAt: String, val appVersion: String, val wards: Int, val handovers: Int, val logs: Int, val cycles: Int, val templates: Int, val encrypted: String = "yes")
+
+    private fun previewBackupText(text: String, password: String?): Result<BackupPreview> = runCatching {
         val bytes = Base64.decode(text.trim(), Base64.NO_WRAP)
         if (bytes.size < 6 + 1 + 16 + 12 + 16) error("Invalid backup file")
         val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
         if (header != "BATON1") error("Invalid backup format")
-        if (bytes[6].toInt() != 1) error("Unsupported backup version")
+        val mode = bytes[6].toInt()
+        if (mode != 1 && mode != 2) error("Unsupported backup version")
         val salt = bytes.copyOfRange(7, 23)
         val iv = bytes.copyOfRange(23, 35)
         val ct = bytes.copyOfRange(35, bytes.size)
-        val key = deriveKey(password, salt)
+        val pass = password?.takeIf { it.isNotBlank() }
+        if (mode == 1 && pass == null) error("Password required for this backup")
+        val key = backupKey(pass, salt, mode)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
         val plain = cipher.doFinal(ct)
         val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
         val created = file.meta["createdAt"] ?: file.meta["exportedAt"] ?: "unknown"
-        BackupPreview(created, file.meta["appVersion"] ?: "unknown", file.wards.size, file.handovers.size, file.log.size, file.cycles.size, file.templates.size)
+        BackupPreview(created, file.meta["appVersion"] ?: "unknown", file.wards.size, file.handovers.size, file.log.size, file.cycles.size, file.templates.size, if (mode == 2) "local-device key" else "password")
     }
 
-    suspend fun restoreBackupFromUri(uri: Uri, password: String): String = withContext(io) {
+    suspend fun previewBackup(uri: Uri, password: String?): BackupPreview = withContext(io) {
+        val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
+        previewBackupText(text, password).getOrElse { throw it }
+    }
+
+    suspend fun restoreBackupFromUri(uri: Uri, password: String?): String = withContext(io) {
         runCatching {
             restoring = true
             val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup file")
             val msg = importBackupEncrypted(text, password)
             withContext(Dispatchers.Main) {
-                if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) {
+                if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported") && !msg.startsWith("Password required")) {
                     backupError = null; prefsSave()
                 } else {
                     backupError = msg; prefsSave()

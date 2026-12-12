@@ -216,7 +216,7 @@ import androidx.compose.runtime.rememberCoroutineScope
         }
         if (vm.ward != null) {
             T("${vm.shift.label} shift · $count patient${if (count == 1) "" else "s"} · $attention need attention", Mu, 14, mod = Modifier.padding(top = 6.dp, bottom = 16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Btn("＋ Patient") { onNew() }; Ghost("Share") { onShare() } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Btn("Add patient") { onNew() }; Ghost("Share") { onShare() } }
         } else {
             T("Add a ward to start handovers. Existing handovers remain available in history.", Mu, 14, mod = Modifier.padding(top = 6.dp, bottom = 16.dp))
             Btn("Add ward") { onPickWard() }
@@ -277,8 +277,8 @@ import androidx.compose.runtime.rememberCoroutineScope
         if (uri != null) {
             val p = when {
                 pass.length >= 6 && pass == pass2 -> pass.also { vm.setBackupPassword(it) }
-                vm.backupHasPass -> null
-                else -> run { msg = "Enter and confirm a password (min 6) first"; return@rememberLauncherForActivityResult }
+                pass.isBlank() && pass2.isBlank() -> null
+                else -> run { msg = "Password mismatch (min 6), or leave both blank."; return@rememberLauncherForActivityResult }
             }
             vm.setBackupLocation(uri, persist = true)
             busy = true
@@ -293,20 +293,20 @@ import androidx.compose.runtime.rememberCoroutineScope
         if (uri != null) {
             pendingRestoreUri = uri
             confirmRestore = true
-            msg = "Backup file selected. Enter password, preview, then confirm restore."
+            msg = "Backup file selected. Enter password if the backup was password-protected, then preview/restore."
         }
     }
     val pickAuto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             val p = when {
                 pass.length >= 6 && pass == pass2 -> pass.also { vm.setBackupPassword(it) }
-                vm.backupHasPass -> null
-                else -> run { msg = "Set and confirm a password first, or use an already saved password."; return@rememberLauncherForActivityResult }
+                pass.isBlank() && pass2.isBlank() -> null
+                else -> run { msg = "Password mismatch (min 6), or leave both blank."; return@rememberLauncherForActivityResult }
             }
-            if (p != null) vm.setBackupPassword(p)
             vm.setBackupLocation(uri, persist = true)
+            if (p == null && vm.backupHasPass) vm.clearBackupPassword() // explicit no-password selection
             vm.setAutoBackup(true)
-            msg = if (vm.backupAuto) "Auto backup enabled" else "Could not enable auto backup"
+            msg = if (vm.backupAuto) "Auto backup enabled" else (vm.backupError ?: "Could not enable auto backup")
         }
     }
 
@@ -334,30 +334,30 @@ import androidx.compose.runtime.rememberCoroutineScope
         Btn("Remove ward", Modifier.fillMaxWidth()) { vm.deleteWard(delWard); removeWard = null }
         Ghost("Keep ward", Modifier.fillMaxWidth()) { removeWard = null }
     }
-    if (confirmRestore && pendingRestoreUri != null) Sheet("Restore backup?", "This replaces current wards, profile, handovers, scores, tasks and audit log on this device with the backup file contents.", { confirmRestore = false; pendingRestoreUri = null }) {
-        T("Encrypted backup only. Existing data will be replaced.", CS, 13)
+    if (confirmRestore && pendingRestoreUri != null) Sheet("Restore backup?", "This replaces current wards, profile, handovers, scores, tasks, cycles, templates and audit log on this device with the backup file contents.", { confirmRestore = false; pendingRestoreUri = null }) {
+        T("Encrypted backup. Password is only needed if the backup was password-protected.", CS, 13)
         val uri = pendingRestoreUri
-        Field(restorePass, { restorePass = it }, "Backup password", Modifier.fillMaxWidth())
+        Field(restorePass, { restorePass = it }, "Backup password (if set)", Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Ghost("Preview", Modifier.weight(1f)) {
-                if (uri == null || restorePass.length < 6) { msg = "Enter backup password to preview." }
+                if (uri == null) { msg = "No backup file selected." }
                 else {
                     busy = true
                     scope.launch {
                         msg = runCatching {
-                            val p = vm.previewBackup(uri, restorePass)
-                            "Backup preview: ${p.createdAt}, v${p.appVersion}, ${p.wards} wards, ${p.handovers} handovers, ${p.logs} logs, ${p.cycles} cycles, ${p.templates} templates"
+                            val p = vm.previewBackup(uri, restorePass.takeIf { it.isNotBlank() })
+                            "Backup preview: ${p.createdAt}, v${p.appVersion}, ${p.encrypted}, ${p.wards} wards, ${p.handovers} handovers, ${p.logs} logs, ${p.cycles} cycles, ${p.templates} templates"
                         }.getOrElse { "Preview failed: ${it.message ?: "wrong password or corrupted backup"}" }
                         busy = false
                     }
                 }
             }
-            Btn(if (busy) "Restoring..." else "Restore", Modifier.weight(1f), enabled = !busy && restorePass.length >= 6) {
+            Btn(if (busy) "Restoring..." else "Restore", Modifier.weight(1f), enabled = !busy) {
                 busy = true
                 scope.launch {
-                    msg = if (uri == null) "No file selected" else vm.restoreBackupFromUri(uri, restorePass)
+                    msg = if (uri == null) "No file selected" else vm.restoreBackupFromUri(uri, restorePass.takeIf { it.isNotBlank() })
                     busy = false
-                    if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported")) { restorePass = ""; confirmRestore = false; pendingRestoreUri = null }
+                    if (!msg.startsWith("Restore failed") && !msg.startsWith("Invalid") && !msg.startsWith("Unsupported") && !msg.startsWith("Password required")) { restorePass = ""; confirmRestore = false; pendingRestoreUri = null }
                 }
             }
         }
@@ -421,20 +421,24 @@ import androidx.compose.runtime.rememberCoroutineScope
                 2 -> {
                     Panel {
                         T("Encrypted file backup", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
-                        T("Backups are encrypted (AES-GCM, password). Files are saved/selected via Android file picker. No plain-text backup.", Mu, 12)
+                        T("Backups are always encrypted (AES-GCM). Password is optional: with password = portable/stronger; without password = encrypted with a local device key (restore on this device).", Mu, 12)
                         Spacer(Modifier.height(10.dp))
-                        Field(pass, { pass = it }, "Backup password (min 6)", Modifier.fillMaxWidth())
-                        Field(pass2, { pass2 = it }, "Confirm password", Modifier.fillMaxWidth())
+                        Field(pass, { pass = it }, "Backup password (optional, min 6)", Modifier.fillMaxWidth())
+                        Field(pass2, { pass2 = it }, "Confirm password (if used)", Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
-                        val passReady = (pass.length >= 6 && pass == pass2) || (pass.isBlank() && pass2.isBlank() && vm.backupHasPass)
+                        val passReady = (pass.isBlank() && pass2.isBlank()) || (pass.length >= 6 && pass == pass2)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Btn(if (busy) "Working..." else "Backup now", Modifier.weight(1f), enabled = !busy && passReady) {
-                                if (pass.length >= 6 && pass == pass2) vm.setBackupPassword(pass)
+                                val p = when {
+                                    pass.length >= 6 && pass == pass2 -> pass.also { vm.setBackupPassword(it) }
+                                    pass.isBlank() && pass2.isBlank() -> null
+                                    else -> { msg = "Password mismatch (or use min 6 chars), or leave both blank."; return@Btn }
+                                }
                                 val existing = vm.backupUri?.let { android.net.Uri.parse(it) }
                                 val canUseExisting = existing != null && vm.backupLocationAccessible()
                                 if (canUseExisting) {
                                     busy = true
-                                    scope.launch { msg = vm.backupNow(existing, null); busy = false }
+                                    scope.launch { msg = vm.backupNow(existing, p); busy = false }
                                 } else {
                                     if (existing != null && !canUseExisting) msg = "Backup file permission lost. Reselect file."
                                     val name = "baton-backup-${java.time.LocalDate.now()}.batonbak"
@@ -443,11 +447,11 @@ import androidx.compose.runtime.rememberCoroutineScope
                             }
                             Ghost("Restore from file", Modifier.weight(1f)) { if (!busy) pickRestore.launch(arrayOf("*/*")) }
                         }
-                        if (!vm.backupHasPass) T("Password is required for encrypted backup.", Mu, 11)
+                        T(if (vm.backupHasPass) "Password-protected backup mode is saved on this device (optional)." else "No password saved. Manual/auto backups can still run encrypted with a local device key.", Mu, 11)
                         Spacer(Modifier.height(12.dp))
                         Divider(color = Line); Spacer(Modifier.height(12.dp))
-                        T("Auto backup", Tx, 15, FontWeight.Bold)
-                        T("When enabled, Baton saves an encrypted backup to the selected file after changes (debounced). Requires a saved password on this device.", Mu, 12)
+                        T("Auto backup (daily + after changes)", Tx, 15, FontWeight.Bold)
+                        T("When enabled, Baton saves an encrypted backup to the selected file after changes (debounced) and also checks daily when opened.", Mu, 12)
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -459,11 +463,10 @@ import androidx.compose.runtime.rememberCoroutineScope
                             Switch(vm.backupAuto, {
                                 if (it) {
                                     when {
-                                        vm.backupUri != null && vm.backupHasPass -> { vm.setAutoBackup(true); msg = "Auto backup enabled" }
-                                        vm.backupUri != null && pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); vm.setAutoBackup(true); msg = "Auto backup enabled" }
-                                        pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); pickAuto.launch("baton-auto-backup.batonbak") }
-                                        vm.backupHasPass -> { pickAuto.launch("baton-auto-backup.batonbak") }
-                                        else -> msg = "Enter and confirm a password first, then turn on auto backup."
+                                        pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); if (vm.backupUri != null) { vm.setAutoBackup(true); msg = "Auto backup enabled" } else pickAuto.launch("baton-auto-backup.batonbak") }
+                                        pass.isBlank() && pass2.isBlank() && vm.backupUri != null -> { vm.setAutoBackup(true); msg = "Auto backup enabled" }
+                                        pass.isBlank() && pass2.isBlank() && vm.backupUri == null -> { pickAuto.launch("baton-auto-backup.batonbak") }
+                                        else -> msg = "Password mismatch (min 6), or leave both blank."
                                     }
                                 } else { vm.setAutoBackup(false); msg = "Auto backup off" }
                             })
@@ -474,8 +477,8 @@ import androidx.compose.runtime.rememberCoroutineScope
                                 Ghost("Change file", Modifier.weight(1f)) {
                                 when {
                                     pass.length >= 6 && pass == pass2 -> { vm.setBackupPassword(pass); pickAuto.launch("baton-auto-backup.batonbak") }
-                                    vm.backupHasPass -> pickAuto.launch("baton-auto-backup.batonbak")
-                                    else -> msg = "Enter and confirm password to choose a new backup file."
+                                    pass.isBlank() && pass2.isBlank() -> pickAuto.launch("baton-auto-backup.batonbak")
+                                    else -> msg = "Password mismatch (min 6), or leave both blank."
                                 }
                             }
                                 Ghost("Remove file", Modifier.weight(1f), danger = true) { vm.clearBackupLocation(); msg = "Backup file removed" }
@@ -483,9 +486,9 @@ import androidx.compose.runtime.rememberCoroutineScope
                         }
                         Spacer(Modifier.height(8.dp))
                         T("Last backup: ${if (vm.backupLast > 0L) fmtFull(vm.backupLast) else "never"}", Mu, 12)
-                        T(if (vm.backupHasPass) "Backup password saved on this device for auto/manual backup." else "No backup password saved on this device.", Mu, 11)
+                        T("Mode: ${if (vm.backupHasPass) "password-protected encryption" else "local-device encryption (no password)"}", Mu, 11)
                         vm.backupError?.let { T(it, CS, 12) }
-                        if (vm.backupHasPass) { Spacer(Modifier.height(8.dp)); Ghost("Forget saved password", danger = true) { vm.clearBackupPassword(); vm.setAutoBackup(false); msg = "Saved backup password removed (auto backup disabled)" } }
+                        if (vm.backupHasPass) { Spacer(Modifier.height(8.dp)); Ghost("Forget saved password", danger = true) { vm.clearBackupPassword(); msg = "Saved backup password removed (backups will use local-device encryption unless password set again)" } }
                     }
                 }
                 3 -> {
@@ -608,7 +611,7 @@ import androidx.compose.runtime.rememberCoroutineScope
         ShiftTabs(vm, Shift.values().associateWith { s -> wardDay.count { it.shift == s } })
         when {
             w == null -> Empty("Add your ward", "Start with ER or add your ward. Existing handovers are kept even if a ward is removed later.", "Add ward") { addWard = true }
-            list.isEmpty() -> Empty("No handovers for ${vm.shift.label}", if (vm.date == Shifts.date()) "Tap ＋ Patient to start this shift's handover." else "Nothing was recorded for this shift on this day.")
+            list.isEmpty() -> Empty("No handovers for ${vm.shift.label}", if (vm.date == Shifts.date()) "Tap Add patient to start this shift's handover." else "Nothing was recorded for this shift on this day.")
             else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
