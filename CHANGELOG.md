@@ -1,3 +1,10 @@
+## 0.3.0 - 2026-12-12 (pre-release)
+
+### Added
+- **Clinical scores (outside SBAR)**: add/remove scoring entries per handover (NEWS2, MEWS, GCS, Pain/NRS, RASS, or custom) in the editor near patient info; scores are included in share bundles, exports (CSV/text), and audit context where applicable.
+- **Settings (categorized)**: new Settings tab/screen with sections (Profile & shift, Wards, Backup & restore, About) and a consistent Stream/glassy UI.
+- **Encrypted backup & restore (default)**: export all data (wards, profile, handovers incl. scores/tasks, audit log) as an encrypted backup (AES-GCM, PBKDF2) and restore it from Settings.
+
 # Changelog
 
 ## 0.2.5 - 2026-12-12 (pre-release)

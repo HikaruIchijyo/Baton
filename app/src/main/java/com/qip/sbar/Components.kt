@@ -244,7 +244,7 @@ fun copyText(ctx: Context, label: String, text: String) {
     }
 }
 
-enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("Inbox"), REPORT("Report") }
+enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("Inbox"), REPORT("Report"), SETTINGS("Settings") }
 
 @Composable fun DockIcon(d: Dest, c: Color) = Canvas(Modifier.size(24.dp)) {
     val u = size.minDimension / 24f; val st = Stroke(2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -253,6 +253,7 @@ enum class Dest(val label: String) { HOME("Handover"), TASKS("Tasks"), INBOX("In
         Dest.TASKS -> listOf(6f, 12f, 18f).forEach { y -> drawLine(c, Offset(10 * u, y * u), Offset(20 * u, y * u), 2f * u, StrokeCap.Round); drawCircle(c, 1.7f * u, Offset(5 * u, y * u)) }
         Dest.INBOX -> drawPath(Path().apply { moveTo(3 * u, 13 * u); lineTo(7 * u, 5 * u); lineTo(17 * u, 5 * u); lineTo(21 * u, 13 * u); lineTo(21 * u, 19 * u); lineTo(3 * u, 19 * u); close(); moveTo(3 * u, 13 * u); lineTo(9 * u, 13 * u); lineTo(10.5f * u, 16 * u); lineTo(13.5f * u, 16 * u); lineTo(15 * u, 13 * u); lineTo(21 * u, 13 * u) }, c, style = st)
         Dest.REPORT -> listOf(6f to 13f, 12f to 5f, 18f to 9f).forEach { (x, y) -> drawLine(c, Offset(x * u, 20 * u), Offset(x * u, y * u), 3f * u, StrokeCap.Round) }
+        Dest.SETTINGS -> drawPath(Path().apply { moveTo(12 * u, 7 * u); lineTo(12 * u, 3 * u); moveTo(12 * u, 21 * u); lineTo(12 * u, 17 * u); moveTo(4.9f * u, 6.9f * u); lineTo(7.8f * u, 9.8f * u); moveTo(16.2f * u, 14.2f * u); lineTo(19.1f * u, 17.1f * u); moveTo(4.9f * u, 17.1f * u); lineTo(7.8f * u, 14.2f * u); moveTo(16.2f * u, 9.8f * u); lineTo(19.1f * u, 6.9f * u) }, c, style = st); drawCircle(c, 3.5f * u, Offset(12 * u, 12 * u), style = st)
     }
 }
 

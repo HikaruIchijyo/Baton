@@ -10,7 +10,7 @@ import kotlinx.serialization.json.Json
 @Entity(tableName = "handovers", indices = [Index("date"), Index("ward")])
 data class HandoverRow(
     @PrimaryKey val id: String, val date: String, val shift: String, val ward: String, val bed: String, val patient: String,
-    val sev: String, val s: String, val b: String, val a: String, val r: String, val tasks: String,
+    val sev: String, val s: String, val b: String, val a: String, val r: String, val tasks: String, val scores: String = "[]",
     val givenBy: String?, val givenAt: Long?, val receivedBy: String?, val readBack: Boolean,
     val version: Int, val status: String, val triage: Int?
 )
@@ -39,27 +39,31 @@ data class HandoverRow(
     @Query("DELETE FROM pending") suspend fun clearPending()
 }
 
-@Database(entities = [HandoverRow::class, LogRow::class, WardRow::class, ProfileRow::class, PendingRow::class], version = 1, exportSchema = false)
+@Database(entities = [HandoverRow::class, LogRow::class, WardRow::class, ProfileRow::class, PendingRow::class], version = 2, exportSchema = false)
 abstract class BatonDb : RoomDatabase() {
     abstract fun dao(): BatonDao
     companion object {
         @Volatile private var inst: BatonDb? = null
         fun get(c: Context): BatonDb = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, BatonDb::class.java, "baton.db").build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, BatonDb::class.java, "baton.db")
+                .fallbackToDestructiveMigration()
+                .build().also { inst = it }
         }
     }
 }
 
 private val rowJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val taskSer = ListSerializer(Task.serializer())
+private val scoreSer = ListSerializer(ScoreEntry.serializer())
 
 fun Handover.toRow() = HandoverRow(
     id, date, shift.name, ward, bed, patient, sev.name, sbar.s, sbar.b, sbar.a, sbar.r,
-    rowJson.encodeToString(taskSer, tasks), givenBy, givenAt, receivedBy, readBack, version, status.name, triage
+    rowJson.encodeToString(taskSer, tasks), rowJson.encodeToString(scoreSer, scores), givenBy, givenAt, receivedBy, readBack, version, status.name, triage
 )
 fun HandoverRow.toModel() = Handover(
     date, runCatching { Shift.valueOf(shift) }.getOrDefault(Shift.DAY), ward, bed, patient,
     runCatching { Sev.valueOf(sev) }.getOrDefault(Sev.STABLE), Sbar(s, b, a, r),
     runCatching { rowJson.decodeFromString(taskSer, tasks) }.getOrDefault(emptyList()),
+    runCatching { rowJson.decodeFromString(scoreSer, scores) }.getOrDefault(emptyList()),
     givenBy, givenAt, receivedBy, readBack, version, runCatching { Status.valueOf(status) }.getOrDefault(Status.DRAFT), triage
 )

@@ -15,6 +15,16 @@ import java.util.UUID
 @Serializable data class Task(val id: String = UUID.randomUUID().toString(), val text: String, val done: Boolean = false, val from: Shift? = null)
 @Serializable data class Sbar(val s: String = "", val b: String = "", val a: String = "", val r: String = "")
 
+/** Clinical scoring (e.g. NEWS2/MEWS/GCS/Pain) recorded per handover. */
+@Serializable data class ScoreEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val type: String,
+    val label: String,
+    val value: String,
+    val detail: String = "",
+    val at: Long = System.currentTimeMillis()
+)
+
 /** shift = the shift this person works (asked in the profile). */
 @Serializable data class Profile(val name: String = "", val role: String = "Doctor", val shift: Shift = Shift.DAY)
 
@@ -24,6 +34,7 @@ import java.util.UUID
 @Serializable data class Handover(
     val date: String, val shift: Shift, val ward: String, val bed: String, val patient: String,
     val sev: Sev = Sev.STABLE, val sbar: Sbar = Sbar(), val tasks: List<Task> = emptyList(),
+    val scores: List<ScoreEntry> = emptyList(),
     val givenBy: String? = null, val givenAt: Long? = null, val receivedBy: String? = null,
     val readBack: Boolean = false, val version: Int = 1, val status: Status = Status.DRAFT, val triage: Int? = null
 ) { val id: String get() = "$ward|$date|${shift.name}|$bed" }
@@ -32,6 +43,18 @@ object Shifts {
     fun current(t: LocalDateTime = LocalDateTime.now()): Shift = when (t.hour) { in 8..13 -> Shift.DAY; in 14..19 -> Shift.EVENING; else -> Shift.NIGHT }
     /** Night shift after midnight still belongs to the previous day. */
     fun date(t: LocalDateTime = LocalDateTime.now()): LocalDate = if (t.hour < 8) t.toLocalDate().minusDays(1) else t.toLocalDate()
+}
+
+object ScoreCatalog {
+    data class Spec(val type: String, val label: String, val hint: String)
+    val presets = listOf(
+        Spec("NEWS2", "NEWS2 (quick)", "e.g. 3 or 0–20"),
+        Spec("MEWS", "MEWS", "e.g. 2"),
+        Spec("GCS", "GCS", "e.g. 15 (E4V5M6)"),
+        Spec("PAIN", "Pain (NRS)", "0–10"),
+        Spec("RASS", "RASS", "e.g. 0"),
+        Spec("CUSTOM", "Custom score", "Name + value")
+    )
 }
 
 /** QIP completeness: each of S/B/A/R scored 0-2 (R needs an if-then for 2). Max 8. */

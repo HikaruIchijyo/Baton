@@ -13,12 +13,18 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.*
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.zip.*
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /** v0.1.x kept everything in baton-state.json. It is imported into Room once, then renamed. */
 @Serializable private data class LegacyState(
@@ -184,6 +190,20 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         note("Bed ${h.bed} task '${t.text.take(28)}' ${if (done) "done" else "reopened"} by $me")
     }
 
+    fun addScore(h: Handover, s: ScoreEntry) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val out = cur.copy(scores = cur.scores + s, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} score added: ${s.label} ${s.value} by $me")
+    }
+    fun removeScore(h: Handover, id: String) {
+        val cur = all.value.firstOrNull { it.id == h.id } ?: return
+        val removed = cur.scores.firstOrNull { it.id == id } ?: return
+        val out = cur.copy(scores = cur.scores.filter { it.id != id }, version = cur.version + 1)
+        bg { dao.put(out.toRow()) }
+        note("Bed ${h.bed} score removed: ${removed.label} by $me")
+    }
+
     fun delete(h: Handover) {
         inbox.removeAll { it.id == h.id }; conflicts.removeAll { it.first.id == h.id || it.second.id == h.id }; savePending()
         bg { dao.deleteHandover(h.id) }
@@ -259,13 +279,97 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         when { n == 0 && merged == 0 && conflicts.isEmpty() -> "Nothing new to import"; n == 0 && merged == 0 -> "Conflicts need review"; else -> "Imported $n new, $merged updated" }
     } catch (_: Exception) { "Invalid payload" }
 
+    // ---- Backup (encrypted, default) ----
+    @Serializable
+    data class BackupFile(
+        val meta: Map<String, String> = mapOf("app" to "Baton", "format" to "v1"),
+        val wards: List<Ward> = emptyList(),
+        val profile: Profile = Profile(),
+        val handovers: List<Handover> = emptyList(),
+        val log: List<LogEntry> = emptyList()
+    )
+
+    private fun deriveKey(password: String, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+        val sk = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec)
+        return SecretKeySpec(sk.encoded, "AES")
+    }
+
+    fun exportBackupEncrypted(password: String): String {
+        require(password.length >= 6) { "Password must be at least 6 characters" }
+        val file = BackupFile(
+            wards = wards.toList(),
+            profile = profile,
+            handovers = all.value,
+            log = log.value
+        )
+        val plain = json.encodeToString(BackupFile.serializer(), file).toByteArray(Charsets.UTF_8)
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val key = deriveKey(password, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plain)
+        val out = ByteArrayOutputStream()
+        out.write("BATON1".toByteArray(Charsets.UTF_8))
+        out.write(byteArrayOf(1))
+        out.write(salt)
+        out.write(iv)
+        out.write(ct)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    fun importBackupEncrypted(encoded: String, password: String): String = try {
+        val bytes = Base64.decode(encoded.trim(), Base64.NO_WRAP)
+        if (bytes.size < 6 + 1 + 16 + 12 + 16) return "Invalid backup file"
+        val header = bytes.copyOfRange(0, 6).toString(Charsets.UTF_8)
+        if (header != "BATON1") return "Invalid backup format"
+        if (bytes[6].toInt() != 1) return "Unsupported backup version"
+        val salt = bytes.copyOfRange(7, 23)
+        val iv = bytes.copyOfRange(23, 35)
+        val ct = bytes.copyOfRange(35, bytes.size)
+        val key = deriveKey(password, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ct)
+        val file = json.decodeFromString(BackupFile.serializer(), plain.toString(Charsets.UTF_8))
+        applyBackup(file)
+        "Backup restored (encrypted)"
+    } catch (_: Exception) {
+        "Restore failed: wrong password or corrupted backup"
+    }
+
+    private fun applyBackup(file: BackupFile) {
+        bg {
+            file.wards.forEach { w -> dao.putWard(WardRow(w.id, w.name, w.type)) }
+            dao.putProfile(ProfileRow(1, file.profile.name, file.profile.role, file.profile.shift.name))
+            dao.putAll(file.handovers.map { it.toRow() })
+            file.log.forEach { e -> dao.addLog(LogRow(ts = e.ts, text = e.text, hash = e.hash)) }
+        }
+        viewModelScope.launch {
+            delay(800)
+            withContext(io) {
+                val w = dao.wards()
+                val p = dao.profile()
+                withContext(Dispatchers.Main) {
+                    wards.clear()
+                    wards.addAll(w.map { Ward(it.id, it.name, it.type) })
+                    ward = wards.firstOrNull { it.id == prefs.getString("ward", null) } ?: wards.firstOrNull()
+                    if (p != null) profile = Profile(p.name, p.role, runCatching { Shift.valueOf(p.shift) }.getOrDefault(Shift.DAY))
+                }
+            }
+        }
+        note("Backup restored from encrypted file")
+    }
+
     // ---- export ----
     private fun stamp(ts: Long, p: String = "yyyy-MM-dd HH:mm:ss") = SimpleDateFormat(p, Locale.US).format(Date(ts))
     fun reportCsv(items: List<Handover>): String = buildString {
-        appendLine("ward,date,shift,bed,patient,severity,status,givenBy,receivedBy,readBack,score,openTasks,version")
+        appendLine("ward,date,shift,bed,patient,severity,status,givenBy,receivedBy,readBack,sbarScore,openTasks,version,scores")
         fun q(s: String?) = "\"" + (s ?: "").replace("\"", "\"\"") + "\""
         items.sortedWith(compareBy<Handover>({ it.date }, { it.ward }, { it.shift.ordinal }, { it.bed })).forEach { h ->
-            appendLine(listOf(q(h.ward), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), h.openTasks.toString(), h.version.toString()).joinToString(","))
+            val sc = h.scores.joinToString(" | ") { "${it.label}=${it.value}${if (it.detail.isNotBlank()) " (${it.detail})" else ""}" }
+            appendLine(listOf(q(h.ward), q(h.date), q(h.shift.label), q(h.bed), q(h.patient), q(h.sev.name), q(h.status.name), q(h.givenBy), q(h.receivedBy), h.readBack.toString(), h.score.toString(), h.openTasks.toString(), h.version.toString(), q(sc)).joinToString(","))
         }
     }
     fun logCsv(): String = buildString {
@@ -278,6 +382,8 @@ class QipVm(app: Application) : AndroidViewModel(app) {
         appendLine("Baton QIP-SBAR report · $label")
         appendLine("Generated: ${stamp(System.currentTimeMillis(), "yyyy-MM-dd HH:mm")} by $meLabel"); appendLine()
         appendLine("Handovers: ${items.size}")
+        val withScores = items.count { it.scores.isNotEmpty() }
+        appendLine("With clinical scores: $withScores")
         appendLine("Avg completeness: %.1f / 8".format(items.sumOf { it.score } / n.toFloat()))
         appendLine("  Situation: %.2f/2".format(avg { sec(it.sbar.s) })); appendLine("  Background: %.2f/2".format(avg { sec(it.sbar.b) }))
         appendLine("  Assessment: %.2f/2".format(avg { sec(it.sbar.a) })); appendLine("  Recommendation: %.2f/2".format(avg { sec(it.sbar.r, true) }))

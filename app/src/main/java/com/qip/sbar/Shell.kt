@@ -30,8 +30,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
     val needProfile = vm.ready && vm.profile.name.isBlank()
     val openTasks = day.filter { it.ward == vm.ward?.id && it.shift == vm.shift }.sumOf { it.openTasks }
 
-    BackHandler(share || edit != null || (showProfile && !needProfile)) {
-        when { share -> share = false; edit != null -> edit = null; else -> showProfile = false }
+    BackHandler(share || edit != null || (showProfile && !needProfile) || tab == Dest.SETTINGS) {
+        when {
+            share -> share = false
+            edit != null -> edit = null
+            tab == Dest.SETTINGS -> tab = Dest.HOME
+            else -> showProfile = false
+        }
     }
     Box(Modifier.fillMaxSize().background(Bg).glowBackdrop(Pr, 1f)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -48,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
                                 Dest.TASKS -> TasksScreen(vm)
                                 Dest.INBOX -> InboxScreen(vm)
                                 Dest.REPORT -> ReportScreen(vm)
+                                Dest.SETTINGS -> SettingsScreen(vm, { tab = Dest.HOME })
                             }
                         }
                         Box(Modifier.align(Alignment.BottomCenter)) {
@@ -211,6 +217,90 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable fun SettingsScreen(vm: QipVm, back: () -> Unit) {
+    val ctx = LocalContext.current
+    var section by remember { mutableStateOf(0) }
+    val sections = listOf("Profile & shift", "Wards", "Backup & restore", "About")
+    var exportMsg by remember { mutableStateOf("") }
+    var importMsg by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var pass2 by remember { mutableStateOf("") }
+    var restorePass by remember { mutableStateOf("") }
+    var importText by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(12.dp, 10.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph("‹") { back() }
+            Column(Modifier.padding(start = 12.dp)) { T("Settings", Tx, 20, FontWeight.Bold); T("Baton · offline & on-device", Mu, 11) }
+        }
+        Seg(sections, section) { section = it }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when (section) {
+                0 -> {
+                    Panel {
+                        T("Profile", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Name: ${vm.profile.name.ifBlank { "—" }}", Mu, 13)
+                        T("Role: ${vm.profile.role}", Mu, 13)
+                        T("Shift: ${vm.profile.shift.label} (${vm.profile.shift.range})", Mu, 13)
+                        Spacer(Modifier.height(10.dp))
+                        T("Edit your name/role/shift from Home → tap your avatar.", Mu, 12)
+                    }
+                }
+                1 -> {
+                    Panel {
+                        T("Wards", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Manage wards from Home → tap the ward name → Add/Remove. Current: ${vm.ward?.name ?: "none"}", Mu, 13)
+                    }
+                }
+                2 -> {
+                    Panel {
+                        T("Encrypted backup (default)", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Exports all wards, profile, handovers, scores, tasks and audit log into an encrypted file (AES-GCM, password). Keep your password safe.", Mu, 12)
+                        Spacer(Modifier.height(10.dp))
+                        Field(pass, { pass = it }, "Backup password (min 6)", Modifier.fillMaxWidth())
+                        Field(pass2, { pass2 = it }, "Confirm password", Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Btn("Export encrypted backup", Modifier.fillMaxWidth(), enabled = pass.length >= 6 && pass == pass2) {
+                            try {
+                                val data = vm.exportBackupEncrypted(pass)
+                                copyText(ctx, "Baton backup", data)
+                                val today = java.time.LocalDate.now().toString()
+                                shareTextFile(ctx, "baton-backup-$today.txt", "text/plain", data)
+                                exportMsg = "Backup exported (copied + shared). Password required to restore."
+                                pass = ""; pass2 = ""
+                            } catch (e: Exception) {
+                                exportMsg = e.message ?: "Export failed"
+                            }
+                        }
+                        if (exportMsg.isNotBlank()) T(exportMsg, CA, 12)
+                        Spacer(Modifier.height(12.dp))
+                        Divider(color = Line); Spacer(Modifier.height(12.dp))
+                        T("Restore from encrypted backup", Tx, 14, FontWeight.Bold)
+                        Field(restorePass, { restorePass = it }, "Password for restore", Modifier.fillMaxWidth())
+                        Field(importText, { importText = it }, "Paste backup text", Modifier.fillMaxWidth(), single = false, min = 4)
+                        Spacer(Modifier.height(8.dp))
+                        Btn("Restore", Modifier.fillMaxWidth(), enabled = restorePass.length >= 6 && importText.isNotBlank()) {
+                            importMsg = vm.importBackupEncrypted(importText, restorePass)
+                            if (!importMsg.startsWith("Restore failed") && !importMsg.startsWith("Invalid")) {
+                                restorePass = ""; importText = ""
+                            }
+                        }
+                        if (importMsg.isNotBlank()) T(importMsg, if (importMsg.startsWith("Restore failed") || importMsg.startsWith("Invalid")) CS else CA, 12)
+                    }
+                }
+                else -> {
+                    Panel {
+                        T("About", Tx, 16, FontWeight.Bold); Spacer(Modifier.height(6.dp))
+                        T("Baton (QIP / SBAR). Offline, on-device. Communication/QIP aid, not a medical record.", Mu, 13)
+                        Spacer(Modifier.height(6.dp))
+                        T("Version: 0.3.0 (see app/build.gradle.kts)", Mu, 12)
+                    }
+                }
+            }
+            T("Tip: you can also edit your profile from the Home avatar.", Mu, 11)
+        }
+    }
+}
+
 @Composable fun HomeScreen(vm: QipVm, open: (Handover) -> Unit, share: () -> Unit, onProfile: () -> Unit) {
     val day by vm.day.collectAsState()
     var addWard by remember { mutableStateOf(false) }

@@ -234,6 +234,55 @@ private fun normalizeSbarForSave(s: Sbar): Sbar {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) { Sev.values().forEach { s -> Pill(s.title(), h.sev == s, s.col(), Modifier.weight(1f)) { h = h.copy(sev = s) } } }
             if (ward?.type == "ER") Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) { (1..5).forEach { n -> Pill("ESI $n", h.triage == n, Pr, Modifier.weight(1f)) { h = h.copy(triage = n) } } }
 
+            // ---- Clinical scores (outside SBAR) ----
+            Panel {
+                Cap("Clinical scores"); Spacer(Modifier.height(4.dp))
+                T("Add scores like NEWS2, MEWS, GCS, Pain or custom. Optional; included in share/export.", Mu, 12)
+                Spacer(Modifier.height(8.dp))
+                if (h.scores.isEmpty()) T("No scores added yet.", Mu, 12)
+                h.scores.forEach { sc ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            T("${sc.label}: ${sc.value}", Tx, 14, FontWeight.Bold)
+                            if (sc.detail.isNotBlank()) T(sc.detail, Mu, 11)
+                            T(sc.type, Mu, 10)
+                        }
+                        Box(Modifier.clickable { vm.removeScore(h, sc.id); h = h.copy(scores = h.scores.filter { it.id != sc.id }) }.padding(8.dp)) { T("✕", Mu, 13) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                var showAddScore by remember { mutableStateOf(false) }
+                Ghost("＋ Add score", Modifier.fillMaxWidth()) { showAddScore = true }
+                if (showAddScore) {
+                    var presetIdx by remember { mutableStateOf(0) }
+                    var valTxt by remember { mutableStateOf("") }
+                    var detailTxt by remember { mutableStateOf("") }
+                    var customLabel by remember { mutableStateOf("") }
+                    Sheet("Add clinical score", "Record a score (not part of SBAR text).", { showAddScore = false }) {
+                        val presets = ScoreCatalog.presets
+                        Cap("Type"); Spacer(Modifier.height(6.dp))
+                        presets.forEachIndexed { i, p ->
+                            Panel(click = { presetIdx = i }) { T(if (presetIdx == i) "✓ ${p.label}" else p.label, if (presetIdx == i) Pr else Tx, 14, FontWeight.Bold) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (presets[presetIdx].type == "CUSTOM") {
+                            Field(customLabel, { customLabel = it }, "Score name", Modifier.fillMaxWidth())
+                        }
+                        Field(valTxt, { valTxt = it }, presets[presetIdx].hint.ifBlank { "Value" }, Modifier.fillMaxWidth())
+                        Field(detailTxt, { detailTxt = it }, "Detail (optional)", Modifier.fillMaxWidth(), single = false, min = 2)
+                        Btn("Add", Modifier.fillMaxWidth(), enabled = valTxt.trim().isNotBlank() && (presets[presetIdx].type != "CUSTOM" || customLabel.trim().isNotBlank())) {
+                            val p = presets[presetIdx]
+                            val lab = if (p.type == "CUSTOM") customLabel.trim() else p.label
+                            val ent = ScoreEntry(type = p.type, label = lab, value = valTxt.trim(), detail = detailTxt.trim())
+                            vm.addScore(h, ent)
+                            h = h.copy(scores = h.scores + ent)
+                            showAddScore = false
+                        }
+                        Ghost("Cancel", Modifier.fillMaxWidth()) { showAddScore = false }
+                    }
+                }
+            }
+
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 "SBAR".forEachIndexed { i, c ->
                     val s = listOf(sec(h.sbar.s), sec(h.sbar.b), sec(h.sbar.a), sec(h.sbar.r, true))[i]
