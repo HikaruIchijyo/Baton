@@ -7,6 +7,11 @@
 
 # Changelog
 
+## 0.3.3 - 2026-12-12 (pre-release)
+
+### Fixed
+- Fixed Settings screen compile error (escaped quotes) that broke v0.3.2 CI build.
+
 ## 0.3.2 - 2026-12-12 (pre-release)
 
 ### Added
