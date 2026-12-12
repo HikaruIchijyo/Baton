@@ -11,37 +11,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Stream style (see DESIGN.md). Glass tokens are translucent white over the glow backdrop.
+// Stream-style dark/glass palette (kept compatible with existing app tokens).
 val Bg = Color(0xFF0B0C0F); val Bg2 = Color(0xFF101216)
 val S1 = Color(0x12FFFFFF); val S2 = Color(0x1AFFFFFF); val S3 = Color(0x24FFFFFF)
 val Line = Color(0x29FFFFFF)
 val Tx = Color(0xFFF5F1E8); val Mu = Color(0xFFA3A597)
-val Pr = Color(0xFFC7F24A); val Pr2 = Color(0xFFC7F24A); val On = Color(0xFF0B0C0F)   // Pandan accent: interactive/selected only
-val CS = Color(0xFFFF6A4D)   // coral: needs attention / critical
-val CB = Color(0xFFFBBF24)   // amber: warning only
-val CA = Color(0xFF4ADE80)   // green: ok / stable / done
-val CR = Color(0xFF60A5FA)   // blue
+val Pr = Color(0xFFC7F24A); val Pr2 = Color(0xFFC7F24A); val On = Color(0xFF0B0C0F)
+val CS = Color(0xFFFF6A4D)
+val CB = Color(0xFFFBBF24)
+val CA = Color(0xFF4ADE80)
+val CR = Color(0xFF60A5FA)
 /** S-B-A-R identity colours: small tiles only. */
 val SBAR = listOf(Color(0xFFA78BFA), Color(0xFF60A5FA), Color(0xFF2DD4BF), Color(0xFFF472B6))
 val GlassEdge = Brush.verticalGradient(listOf(Color(0x4DFFFFFF), Color(0x0FFFFFFF)))
 val R14 = RoundedCornerShape(16.dp)
 val Shapes18 = RoundedCornerShape(24.dp)
 
-val Figtree = FontFamily(
-    Font(R.font.figtree_regular, FontWeight.Normal), Font(R.font.figtree_regular, FontWeight.Medium),
-    Font(R.font.figtree_semibold, FontWeight.SemiBold), Font(R.font.figtree_semibold, FontWeight.Bold)
-)
-val Display = FontFamily(
-    Font(R.font.bricolage_bold, FontWeight.SemiBold), Font(R.font.bricolage_bold, FontWeight.Bold), Font(R.font.bricolage_bold, FontWeight.ExtraBold)
-)
+val Figtree = FontFamily.SansSerif
+val Display = FontFamily.SansSerif
 private fun st(sz: Int, ln: Int, w: FontWeight, tr: Float = 0f, f: FontFamily = Figtree) =
-    TextStyle(fontFamily = f, fontSize = sz.sp, lineHeight = ln.sp, fontWeight = w, letterSpacing = tr.sp, fontFeatureSettings = "tnum")
+    TextStyle(fontFamily = f, fontSize = sz.sp, lineHeight = ln.sp, fontWeight = w, letterSpacing = tr.sp)
 val StreamTypography = Typography(
     displaySmall = st(40, 44, FontWeight.Bold, -1f, Display), headlineMedium = st(34, 38, FontWeight.Bold, -.8f, Display),
     headlineSmall = st(26, 31, FontWeight.Bold, -.5f, Display), titleLarge = st(22, 28, FontWeight.Bold, -.3f, Display),

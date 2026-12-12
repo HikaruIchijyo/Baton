@@ -181,7 +181,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
             Spacer(Modifier.weight(1f)); Avatar(vm.profile.name) { onProfile() }
         }
         Spacer(Modifier.height(18.dp))
-        T(listOf(greet + if (first.isNotBlank()) ", $first" else "", vm.ward?.type).filter { it.isNotBlank() }.joinToString(" · "), Mu, 14, FontWeight.Medium)
+        T(listOf(greet + if (first.isNotBlank()) ", $first" else "", vm.ward?.type ?: "").filter { it.isNotBlank() }.joinToString(" · "), Mu, 14, FontWeight.Medium)
         Row(Modifier.tap { onPickWard() }.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(wardName, style = MaterialTheme.typography.displaySmall, color = Tx, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             T("  ▾", Pr, 22)
